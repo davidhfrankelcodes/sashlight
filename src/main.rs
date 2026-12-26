@@ -46,6 +46,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    mac::enter_app();
     let adopted = match transfer::receive_from_parent() {
         Some(Err(e)) => {
             eprintln!("sashlight: could not take over the tab: {e}");
@@ -190,6 +192,12 @@ fn summon(w: &ipc::Window, cli: &cli::Cli) -> ExitCode {
     }
 }
 
+fn icon_data(svg: &[u8], side: u32) -> Option<egui::IconData> {
+    let i = icon::draw_svg(svg, side)?;
+    let [width, height] = i.resolution().map(|n| n as u32);
+    Some(egui::IconData { rgba: i.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect(), width, height })
+}
+
 type Adopted = Option<(transfer::Package, std::os::unix::net::UnixStream)>;
 
 fn run(
@@ -256,11 +264,14 @@ fn run(
     }
     // On Wayland it comes from the desktop file
     if on_x11(is_quake)
-        && let Some(i) = icon::draw_svg(include_bytes!("../assets/sashlight.svg"), 64)
+        && let Some(i) = icon_data(include_bytes!("../assets/sashlight.svg"), 64)
     {
-        let [width, height] = i.resolution().map(|n| n as u32);
-        let rgba = i.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
-        viewport = viewport.with_icon(egui::IconData { rgba, width, height });
+        viewport = viewport.with_icon(i);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac::repeat_keys();
+        viewport = viewport.with_icon(mac::icon());
     }
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, persist_window: false, ..Default::default() };
     let bridge = Arc::new(input::Bridge::default());
