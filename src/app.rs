@@ -349,7 +349,7 @@ impl App {
                 app.restore_window(ctx, w);
             }
             for w in windows {
-                app.start_window(&[(RESTORE_ENV, w.id)]);
+                app.reopen_window(w.id);
             }
         }
         for a in startup {
@@ -1258,8 +1258,23 @@ fn notify(title: &str, body: &str) {
 /// Use the desktop's own interface font, with the terminal font behind it for symbols.
 fn install_fonts(ctx: &egui::Context, e: &Engine) {
     let mut f = egui::FontDefinitions::default();
-    let sans =
-        e.font_data(&["Segoe UI", "Adwaita Sans", "Inter", "Cantarell", "Noto Sans", "Ubuntu", "DejaVu Sans", "Liberation Sans"], 400);
+    let sans = e.font_data(
+        &[
+            #[cfg(target_os = "macos")]
+            ".SF NS",
+            #[cfg(target_os = "macos")]
+            "Helvetica Neue",
+            "Segoe UI",
+            "Adwaita Sans",
+            "Inter",
+            "Cantarell",
+            "Noto Sans",
+            "Ubuntu",
+            "DejaVu Sans",
+            "Liberation Sans",
+        ],
+        400,
+    );
     let mono = e.font_data(&[e.monospace_family()], 400);
     for (name, data, family, first) in
         [("ui", sans, egui::FontFamily::Proportional, true), ("term", mono.clone(), egui::FontFamily::Monospace, true)]

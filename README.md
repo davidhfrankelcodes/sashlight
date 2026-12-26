@@ -147,8 +147,7 @@ For the command line options, link the program inside it to a folder in your `PA
 
 The usual shortcuts work next to the ones from
 Windows Terminal, such as Cmd+C, Cmd+V, Cmd+T, Cmd+W and Cmd+comma. In `settings.json`, write Cmd
-as `win` or `cmd`. Quake mode and the tray icon are missing, and each window has its own icon in
-the Dock.
+as `win` or `cmd`. Quake mode and the tray icon are missing.
 
 ## Quake mode
 

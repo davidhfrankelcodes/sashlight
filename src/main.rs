@@ -53,11 +53,13 @@ fn main() -> ExitCode {
             eprintln!("sashlight: could not take over the tab: {e}");
             return ExitCode::FAILURE;
         }
-        Some(Ok(a)) => Some(a),
+        Some(Ok((p, s))) => Some((p, Some(s))),
         None => None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cwd = std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned());
+    #[cfg(target_os = "macos")]
+    let cwd_given = cwd.clone();
     let mut cli = match cli::parse(&args, cwd.as_deref()) {
         Ok(cli::Parsed::Run(c)) => c,
         Ok(cli::Parsed::Print(t)) => {
@@ -132,6 +134,17 @@ fn main() -> ExitCode {
         let _ = std::process::Command::new("notify-send").args(["-a", "Sashlight", "Sashlight can't start", &e]).status();
         return ExitCode::FAILURE;
     }
+    #[cfg(target_os = "macos")]
+    if !cli.temporary
+        && adopted.is_none()
+        && let Some(w) = ipc::windows().iter().find(|w| !w.temporary)
+        && ipc::open(w, &mac::describe(&args, cwd_given.as_deref(), &cli.actions, &name)).is_ok()
+    {
+        // That program has all the windows, so that there is one icon in the Dock
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(target_os = "macos")]
+    let run = mac::run;
     match run(settings, cli, name, adopted, restore) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -198,15 +211,20 @@ fn icon_data(svg: &[u8], side: u32) -> Option<egui::IconData> {
     Some(egui::IconData { rgba: i.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect(), width, height })
 }
 
-type Adopted = Option<(transfer::Package, std::os::unix::net::UnixStream)>;
+/// A tab, and where to confirm that it arrived.
+type Adopted = Option<(transfer::Package, Option<std::os::unix::net::UnixStream>)>;
 
-fn run(
+/// Makes the app once its window is there.
+type Create = Box<dyn FnOnce(&eframe::CreationContext, Arc<input::Bridge>) -> Result<app::App, Box<dyn std::error::Error + Send + Sync>>>;
+
+/// What a window should look like, and what goes in it.
+fn prepare(
     settings: settings::Settings,
     cli: cli::Cli,
     name: String,
     adopted: Adopted,
     restore: Option<String>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> (egui::ViewportBuilder, Create) {
     let g = &settings.globals;
     let mode = g.launch_mode;
     let (cols, rows) = cli.size.unwrap_or((g.initial_cols, g.initial_rows));
@@ -268,46 +286,56 @@ fn run(
     {
         viewport = viewport.with_icon(i);
     }
-    #[cfg(target_os = "macos")]
-    {
-        mac::repeat_keys();
-        viewport = viewport.with_icon(mac::icon());
-    }
-    let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, persist_window: false, ..Default::default() };
+    let maximized = viewport.maximized == Some(true) || viewport.fullscreen == Some(true);
+    let create = move |cc: &eframe::CreationContext, bridge| {
+        let ctx = cc.egui_ctx.clone();
+        let server = ipc::Server::start(name, cli.temporary, move || ctx.request_repaint())
+            .inspect_err(|e| eprintln!("sashlight: other instances can't reach this window: {e}"))
+            .ok();
+        let (tab, confirm) = adopted.unzip();
+        let origin = tab.map(Origin::Tab).or(restore.map(|id| Origin::Window(id, placing))).unwrap_or(Origin::Nothing);
+        // Elsewhere the desktop says that the window is maximized before it gets fitted
+        let sized = matches!(origin, Origin::Nothing) && !is_quake && !(cfg!(target_os = "macos") && maximized);
+        let mut app = app::App::new(&cc.egui_ctx, engine, settings, bridge, server, cli.actions, cli.focus || is_quake, origin);
+        // Safe: eframe drops the app before the window
+        app.activator = unsafe { activate::Activator::new(cc) };
+        if sized && !app.restored {
+            app.fit = Some((size, cols, rows, 8));
+        }
+        if let Some(mut s) = confirm.flatten() {
+            use std::io::Write;
+            writeln!(s, "ok")?;
+        }
+        Ok(app)
+    };
+    (viewport, Box::new(create))
+}
+
+fn options(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
+    eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, persist_window: false, ..Default::default() }
+}
+
+/// Open a window and stay until it closes.
+#[cfg(target_os = "linux")]
+fn run(
+    settings: settings::Settings,
+    cli: cli::Cli,
+    name: String,
+    adopted: Adopted,
+    restore: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let is_quake = name == quake::NAME;
+    let (viewport, create) = prepare(settings, cli, name, adopted, restore);
     let bridge = Arc::new(input::Bridge::default());
     let app_bridge = bridge.clone();
     let mut event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event();
-    #[cfg(target_os = "linux")]
     if is_quake && quake::through_x11() {
         use winit::platform::x11::EventLoopBuilderExtX11;
         event_loop.with_x11();
     }
     let event_loop = event_loop.build()?;
-    let inner = eframe::create_native(
-        "sashlight",
-        options,
-        Box::new(move |cc| {
-            let ctx = cc.egui_ctx.clone();
-            let server = ipc::Server::start(name, cli.temporary, move || ctx.request_repaint())
-                .inspect_err(|e| eprintln!("sashlight: other instances can't reach this window: {e}"))
-                .ok();
-            let (tab, confirm) = adopted.unzip();
-            let origin = tab.map(Origin::Tab).or(restore.map(|id| Origin::Window(id, placing))).unwrap_or(Origin::Nothing);
-            let sized = matches!(origin, Origin::Nothing) && !is_quake;
-            let mut app = app::App::new(&cc.egui_ctx, engine, settings, app_bridge, server, cli.actions, cli.focus || is_quake, origin);
-            // Safe: eframe drops the app before the window
-            app.activator = unsafe { activate::Activator::new(cc) };
-            if sized && !app.restored {
-                app.fit = Some((size, cols, rows, 8));
-            }
-            if let Some(mut s) = confirm {
-                use std::io::Write;
-                writeln!(s, "ok")?;
-            }
-            Ok(Box::new(app))
-        }),
-        &event_loop,
-    );
+    let inner =
+        eframe::create_native("sashlight", options(viewport), Box::new(move |cc| Ok(Box::new(create(cc, app_bridge)?))), &event_loop);
     let mut wrapper = input::Wrapper { inner, bridge, mods: Default::default() };
     event_loop.run_app(&mut wrapper)?;
     Ok(())

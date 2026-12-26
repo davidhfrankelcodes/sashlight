@@ -145,6 +145,12 @@ impl App {
         }
     }
 
+    /// Does nothing for a window that was closed before.
+    #[cfg(target_os = "macos")]
+    pub fn save_on_quit(&mut self, ctx: &egui::Context) {
+        self.save_layout(ctx, true, true);
+    }
+
     /// `force` saves right away, and `closing` says that the window is going away.
     pub(super) fn save_layout(&mut self, ctx: &egui::Context, force: bool, closing: bool) {
         if cfg!(test)

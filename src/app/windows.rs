@@ -5,6 +5,12 @@ use super::*;
 /// How long to wait for the window under the pointer to speak up.
 const CLAIM_TIME: Duration = Duration::from_millis(400);
 
+/// Where a window that opens next to this one goes.
+#[cfg(target_os = "macos")]
+fn near(ctx: &egui::Context) -> Option<Pos2> {
+    ctx.input(|i| i.viewport().outer_rect).map(|r| r.min + vec2(28.0, 28.0))
+}
+
 impl App {
     /// Take a tab out of this window with its programs still running.
     pub fn detach_tab(&mut self, ctx: &egui::Context, i: usize) -> Result<Package, String> {
@@ -59,6 +65,14 @@ impl App {
 
     /// Give a tab to another window, or a new one when there is no `to`. It comes back if that fails.
     fn give_tab(&mut self, ctx: &egui::Context, i: usize, to: Option<&ipc::Window>, name: &str) {
+        #[cfg(target_os = "macos")]
+        if to.is_none() {
+            match self.detach_tab(ctx, i) {
+                Ok(p) => crate::mac::open(crate::mac::Request { name: name.into(), tab: Some(p), near: near(ctx), ..Default::default() }),
+                Err(e) => self.toast(format!("Could not move the tab: {e}")),
+            }
+            return;
+        }
         let was_active = self.active;
         let r = self.detach_tab(ctx, i).and_then(|p| {
             let r = match to {
@@ -67,7 +81,10 @@ impl App {
                     ipc::pass_token(w, self.activator.as_mut().and_then(|a| a.request()));
                     ipc::give(w, &p)
                 }
+                #[cfg(target_os = "linux")]
                 None => transfer::send_to_new_window(name, &p),
+                #[cfg(target_os = "macos")]
+                None => unreachable!(),
             };
             r.map_err(|e| {
                 self.adopt(ctx, p, Some(i));
@@ -85,13 +102,13 @@ impl App {
         if cfg!(test) {
             return;
         }
-        let me = std::process::id();
+        let me = self.key();
         let mut windows = ipc::windows();
         if matches!(window, "0" | "last") {
-            windows.retain(|w| w.pid() != Some(me));
+            windows.retain(|w| w.key() != me);
         }
         match ipc::resolve(window, &windows) {
-            ipc::Target::Existing(w) if w.pid() == Some(me) => {}
+            ipc::Target::Existing(w) if w.key() == me => {}
             ipc::Target::Existing(w) => self.give_tab(ctx, self.active, Some(&w), ""),
             // On its own it would only trade one window for another
             ipc::Target::New(name) if name.is_empty() && self.tabs.len() < 2 => {}
@@ -105,8 +122,8 @@ impl App {
         if cfg!(test) || self.tabs.iter().any(|t| t.id == tab && t.root.is_none()) {
             return;
         }
-        let me = std::process::id();
-        let asked = ipc::windows().iter().filter(|w| w.pid() != Some(me) && ipc::offer(w).is_ok()).count();
+        let me = self.key();
+        let asked = ipc::windows().iter().filter(|w| w.key() != me && ipc::offer(w, me.unwrap_or(0)).is_ok()).count();
         if asked > 0 && quake::on_hyprland() {
             let _ = quake::nudge_pointer();
         }
@@ -122,8 +139,8 @@ impl App {
             } else if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
                 self.offered = None;
                 self.drop_at = Some((p, Instant::now()));
-                if let Some(w) = ipc::windows().iter().find(|w| w.pid() == Some(pid)) {
-                    let _ = ipc::claim(w);
+                if let Some(w) = ipc::windows().iter().find(|w| w.key() == Some(pid)) {
+                    let _ = ipc::claim(w, self.key().unwrap_or(0));
                 }
             }
         }
@@ -160,11 +177,13 @@ impl App {
             ipc::Message::Offer(pid) => self.offered = Some((pid, Instant::now())),
             ipc::Message::Claim(pid) => {
                 let Some((tab, _)) = self.offer.take() else { return };
-                let window = ipc::windows().into_iter().find(|w| w.pid() == Some(pid));
+                let window = ipc::windows().into_iter().find(|w| w.key() == Some(pid));
                 if let (Some(w), Some(i)) = (window, self.tabs.iter().position(|t| t.id == tab)) {
                     self.give_tab(ctx, i, Some(&w), "");
                 }
             }
+            #[cfg(target_os = "macos")]
+            ipc::Message::Open(v) => crate::mac::open_described(&v, near(ctx)),
             ipc::Message::Adopt(p) => {
                 let at = self.drop_at.take().filter(|(p, t)| t.elapsed() < Duration::from_secs(3) && p.y < TAB_BAR);
                 let at = at.map(|(p, _)| self.tab_centers.iter().filter(|c| **c < p.x).count());
@@ -174,15 +193,27 @@ impl App {
         }
     }
 
-    pub(super) fn new_window(&mut self, actions: Option<Value>) {
-        match actions {
-            Some(a) => self.start_window(&[("SASHLIGHT_STARTUP", a.to_string())]),
-            None => self.start_window(&[]),
+    pub(super) fn new_window(&mut self, ctx: &egui::Context, actions: Option<Value>) {
+        #[cfg(target_os = "macos")]
+        {
+            let actions = actions.iter().flat_map(|a| a.as_array().into_iter().flatten()).filter_map(|a| Action::from_json(a).ok());
+            let cli = cli::Cli { actions: actions.collect(), ..Default::default() };
+            crate::mac::open(crate::mac::Request { cli, near: near(ctx), ..Default::default() });
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = ctx;
+            let env = actions.map(|a| ("SASHLIGHT_STARTUP", a.to_string()));
+            self.start(&["-w".into(), "new".into()], env.as_slice());
         }
     }
 
-    pub(super) fn start_window(&mut self, env: &[(&str, String)]) {
-        self.start(&["-w".into(), "new".into()], env);
+    /// Open a window from last time next to this one.
+    pub(super) fn reopen_window(&mut self, id: String) {
+        #[cfg(target_os = "macos")]
+        crate::mac::open(crate::mac::Request { restore: Some(id), ..Default::default() });
+        #[cfg(target_os = "linux")]
+        self.start(&["-w".into(), "new".into()], &[(RESTORE_ENV, id)]);
     }
 
     /// Run another Sashlight.
@@ -197,6 +228,10 @@ impl App {
             }
             Err(e) => self.toast(format!("Could not open a window: {e}")),
         }
+    }
+
+    fn key(&self) -> Option<u32> {
+        self.server.as_ref().map(|s| s.key)
     }
 
     pub(super) fn is_quake(&self) -> bool {

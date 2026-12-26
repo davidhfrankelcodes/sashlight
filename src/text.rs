@@ -76,6 +76,9 @@ pub struct Engine {
 }
 
 fn system_monospace() -> Option<String> {
+    if cfg!(target_os = "macos") {
+        return Some("Menlo".into());
+    }
     let out = std::process::Command::new("fc-match").args(["-f", "%{family[0]}", "monospace"]).output().ok()?;
     let s = String::from_utf8(out.stdout).ok()?;
     (!s.trim().is_empty()).then(|| s.trim().to_string())
@@ -872,6 +875,15 @@ fn xterm_table(base: &[Rgb; 16]) -> Vec<Rgb> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_default_font_is_there() {
+        // Without this one, any font would do
+        let e = Engine::new();
+        assert!(e.families(true).iter().any(|f| f == e.monospace_family()), "{}", e.monospace_family());
+        assert!(e.font_data(&[".SF NS", "Helvetica Neue"], 400).is_some());
+    }
 
     #[test]
     fn emoji_are_pictures_and_symbols_are_text() {
