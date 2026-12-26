@@ -1,8 +1,25 @@
 //! Stand-ins for what the desktops on Linux need, with the same names as there.
 
+use crate::cli::{self, Cli};
+use crate::input::{Bridge, Wrapper};
+use crate::settings::Settings;
+use crate::transfer::Package;
+use crate::{Action, Adopted, app::App};
 use eframe::egui;
+use eframe::{EframeWinitApplication, UserEvent};
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{NSDictionary, NSNumber, NSUserDefaults, ns_string};
+use serde_json::{Value, json};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::WindowId;
 
 const IN_APP: &str = ".app/Contents/MacOS/";
 
@@ -32,6 +49,252 @@ pub fn repeat_keys() {
 pub fn icon() -> egui::IconData {
     let bundled = std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(IN_APP));
     if bundled { Default::default() } else { crate::icon_data(include_bytes!("../macos/icon.svg"), 512).unwrap_or_default() }
+}
+
+/// A window to open in this process.
+#[derive(Default)]
+pub struct Request {
+    pub cli: Cli,
+    pub name: String,
+    pub tab: Option<Package>,
+    pub restore: Option<String>,
+    pub near: Option<egui::Pos2>,
+    /// Someone at a prompt asked for it, so another app may be in front.
+    pub from_outside: bool,
+}
+
+thread_local!(static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(vec![]) });
+
+/// Open a window soon. Only works from the thread that windows are on.
+pub fn open(r: Request) {
+    REQUESTS.with_borrow_mut(|q| q.push(r));
+}
+
+/// What another Sashlight was started with, for the one that has the windows.
+pub fn describe(args: &[String], cwd: Option<&str>, actions: &[Action], name: &str) -> Value {
+    json!({ "args": args, "cwd": cwd, "name": name, "actions": actions.iter().map(Action::to_json).collect::<Vec<_>>() })
+}
+
+pub fn open_described(v: &Value, near: Option<egui::Pos2>) {
+    let args: Vec<String> = v["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(Into::into)).collect();
+    let Ok(cli::Parsed::Run(mut cli)) = cli::parse(&args, v["cwd"].as_str()) else { return };
+    cli.actions = v["actions"].as_array().into_iter().flatten().filter_map(|a| Action::from_json(a).ok()).collect();
+    open(Request { cli, name: v["name"].as_str().unwrap_or("").into(), near, from_outside: true, ..Default::default() });
+}
+
+/// The app in a window, which says so when it is gone.
+struct Hosted(App, Rc<Cell<bool>>);
+
+impl eframe::App for Hosted {
+    fn logic(&mut self, ctx: &egui::Context, f: &mut eframe::Frame) {
+        self.0.logic(ctx, f);
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, f: &mut eframe::Frame) {
+        eframe::App::ui(&mut self.0, ui, f);
+    }
+    fn clear_color(&self, v: &egui::Visuals) -> [f32; 4] {
+        self.0.clear_color(v)
+    }
+    fn persist_egui_memory(&self) -> bool {
+        self.0.persist_egui_memory()
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        // Quitting the app doesn't ask windows to close, so this is the only chance
+        let ctx = self.0.bridge.ctx.lock().unwrap().clone();
+        if let Some(ctx) = ctx {
+            self.0.save_on_quit(&ctx);
+        }
+    }
+}
+
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        self.1.set(true);
+    }
+}
+
+/// A window, or something that can become one. eframe can only make these before the event loop
+/// runs, so there is a supply of them. They hold next to nothing until `resumed` is called.
+struct Window {
+    app: Wrapper<EframeWinitApplication<'static>>,
+    contents: Rc<Cell<Option<(egui::ViewportBuilder, crate::Create)>>>,
+    id: Rc<Cell<Option<WindowId>>>,
+    ended: Rc<Cell<bool>>,
+    gl: Rc<OnceCell<Retained<AnyObject>>>,
+    /// When it wants to be woken.
+    flow: ControlFlow,
+}
+
+const SUPPLY: usize = 999;
+
+impl Window {
+    fn new(event_loop: &EventLoop<UserEvent>, icon: &Arc<egui::IconData>) -> Self {
+        let bridge = Arc::new(Bridge::default());
+        let contents: Rc<Cell<Option<(egui::ViewportBuilder, crate::Create)>>> = Default::default();
+        let create: Rc<Cell<Option<crate::Create>>> = Default::default();
+        let (id, ended): (Rc<Cell<_>>, Rc<Cell<_>>) = Default::default();
+        let gl: Rc<OnceCell<_>> = Default::default();
+        let mut options = crate::options(egui::ViewportBuilder::default().with_icon(icon.clone()));
+        options.window_builder = Some(Box::new({
+            let (contents, create, icon) = (contents.clone(), create.clone(), icon.clone());
+            move |_| {
+                let (viewport, c) = contents.take().expect("a window is given its contents first");
+                create.set(Some(c));
+                viewport.with_icon(icon)
+            }
+        }));
+        let creator = {
+            let (bridge, id, ended, gl) = (bridge.clone(), id.clone(), ended.clone(), gl.clone());
+            move |cc: &eframe::CreationContext<'_>| {
+                id.set(window_id(cc));
+                if let Some(c) = current_gl() {
+                    let _ = gl.set(c);
+                }
+                let app = create.take().expect("the window was built first")(cc, bridge)?;
+                Ok(Box::new(Hosted(app, ended)) as Box<dyn eframe::App>)
+            }
+        };
+        let inner = eframe::create_native("sashlight", options, Box::new(creator), event_loop);
+        Window { app: Wrapper { inner, bridge, mods: Default::default() }, contents, id, ended, gl, flow: ControlFlow::Wait }
+    }
+
+    /// Have it deal with something. Each window has its own OpenGL context, which eframe takes to be
+    /// the current one. It would otherwise draw with another window's textures, or delete them.
+    fn run(&mut self, el: &ActiveEventLoop, f: impl FnOnce(&mut Wrapper<EframeWinitApplication<'static>>)) {
+        if let Some(gl) = self.gl.get()
+            && current_gl().is_none_or(|c| !std::ptr::eq(&*c, &**gl))
+        {
+            // Safe: it is an NSOpenGLContext, used on the thread it was made on
+            unsafe { objc2::msg_send![&**gl, makeCurrentContext] }
+        }
+        f(&mut self.app);
+        self.flow = el.control_flow();
+    }
+}
+
+fn current_gl() -> Option<Retained<AnyObject>> {
+    // Safe: that is what the method returns
+    unsafe { objc2::msg_send![objc2::class!(NSOpenGLContext), currentContext] }
+}
+
+/// The one winit uses in its events: the address of the `NSWindow`.
+fn window_id(cc: &eframe::CreationContext) -> Option<WindowId> {
+    let RawWindowHandle::AppKit(h) = cc.window_handle().ok()?.as_raw() else { return None };
+    // Safe: eframe has just made this view, and we are on its thread
+    let window: *mut AnyObject = unsafe { objc2::msg_send![h.ns_view.cast::<AnyObject>().as_ref(), window] };
+    (!window.is_null()).then(|| WindowId::from(window as u64))
+}
+
+/// All windows of the app, so that they share an icon in the Dock.
+struct Host {
+    supply: Vec<Window>,
+    windows: Vec<Window>,
+}
+
+impl Host {
+    fn each(&mut self, el: &ActiveEventLoop, f: impl Fn(&mut Wrapper<EframeWinitApplication<'static>>)) {
+        for w in &mut self.windows {
+            w.run(el, &f);
+        }
+        self.settle(el);
+    }
+
+    /// After every event: let go of closed windows, open new ones, and work out when to wake up.
+    fn settle(&mut self, el: &ActiveEventLoop) {
+        loop {
+            // One that is asked anything after this would end the whole event loop
+            self.windows.retain(|w| !w.ended.get());
+            let asked = REQUESTS.take();
+            if asked.is_empty() {
+                break;
+            }
+            for r in asked {
+                self.open(el, r);
+            }
+        }
+        if self.windows.is_empty() {
+            el.exit();
+        }
+        let next = self.windows.iter().filter_map(|w| match w.flow {
+            ControlFlow::Poll => Some(Instant::now()),
+            ControlFlow::Wait => None,
+            ControlFlow::WaitUntil(t) => Some(t),
+        });
+        el.set_control_flow(next.min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn open(&mut self, el: &ActiveEventLoop, r: Request) {
+        let Some(mut w) = self.supply.pop() else {
+            eprintln!("sashlight: too many windows were opened. Quit and start again to open more");
+            return;
+        };
+        let settings = Settings::load();
+        let placed = r.restore.is_some() || r.cli.pos.is_some() || settings.globals.initial_position.contains(',');
+        let (mut viewport, create) = crate::prepare(settings, r.cli, r.name, r.tab.map(|t| (t, None)), r.restore);
+        if let Some(p) = r.near.filter(|_| !placed) {
+            viewport = viewport.with_position(p);
+        }
+        w.contents.set(Some((viewport, create)));
+        w.run(el, |w| w.resumed(el));
+        if r.from_outside
+            && let Some(c) = &*w.app.bridge.ctx.lock().unwrap()
+        {
+            c.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        self.windows.push(w);
+    }
+}
+
+impl ApplicationHandler<UserEvent> for Host {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        self.settle(el);
+    }
+    fn new_events(&mut self, el: &ActiveEventLoop, c: StartCause) {
+        // The first comes before there are windows
+        if c != StartCause::Init {
+            self.each(el, |w| w.new_events(el, c));
+        }
+    }
+    fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
+        // It doesn't say whose it is. The wrong ones draw once too often at worst
+        let UserEvent::RequestRepaint { viewport_id, when, cumulative_pass_nr } = e;
+        self.each(el, |w| w.user_event(el, UserEvent::RequestRepaint { viewport_id, when, cumulative_pass_nr }));
+    }
+    fn device_event(&mut self, el: &ActiveEventLoop, id: DeviceId, e: DeviceEvent) {
+        self.each(el, |w| w.device_event(el, id, e.clone()));
+    }
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id.get() == Some(id)) {
+            w.run(el, |w| w.window_event(el, id, e));
+        }
+        self.settle(el);
+    }
+    fn exiting(&mut self, el: &ActiveEventLoop) {
+        // On Cmd+Q this is the last we hear
+        for w in &mut self.windows {
+            w.run(el, |w| w.exiting(el));
+        }
+        self.windows.clear();
+    }
+}
+
+/// Open the first window, and stay until the last one closes.
+pub fn run(
+    settings: Settings,
+    cli: Cli,
+    name: String,
+    adopted: Adopted,
+    restore: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // What we need of these is read again for every window
+    drop(settings);
+    repeat_keys();
+    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    let icon = Arc::new(icon());
+    let supply = (0..SUPPLY).map(|_| Window::new(&event_loop, &icon)).collect();
+    open(Request { cli, name, tab: adopted.map(|a| a.0), restore, ..Default::default() });
+    event_loop.run_app(&mut Host { supply, windows: vec![] })?;
+    Ok(())
 }
 
 pub mod activate {

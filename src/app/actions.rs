@@ -22,7 +22,7 @@ impl App {
             }
             "newWindow" => {
                 let v = Value::Array(vec![Action { name: "newTab".into(), args: a.args.clone() }.to_json()]);
-                self.new_window(if a.args.is_empty() { None } else { Some(v) });
+                self.new_window(ctx, if a.args.is_empty() { None } else { Some(v) });
             }
             "duplicateTab" => {
                 let Some(d) = self.tab().filter(|t| t.root.is_some()).map(|t| Self::describe_tab(t)) else { return false };

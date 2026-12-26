@@ -8,6 +8,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,7 +36,12 @@ pub struct Window {
 }
 
 impl Window {
+    /// The process it belongs to.
     pub fn pid(&self) -> Option<u32> {
+        self.key()
+    }
+    /// Tells it apart from other open windows. The same as in its `Server`.
+    pub fn key(&self) -> Option<u32> {
         self.sock.file_stem()?.to_str()?.parse().ok()
     }
     pub fn is_quake(&self) -> bool {
@@ -99,11 +105,14 @@ pub enum Message {
     Show,
     /// What lets the window that gets it take the focus, for the message after this.
     Token(String),
-    /// The window of this process has a tab that was dropped outside it. Is the pointer here?
+    /// The window with this key has a tab that was dropped outside it. Is the pointer here?
     Offer(u32),
-    /// The window of this process has the pointer, and wants the tab we offered.
+    /// The window with this key has the pointer, and wants the tab we offered.
     Claim(u32),
     Adopt(Package),
+    /// Open another window next to this one, as `mac::describe` says.
+    #[cfg(target_os = "macos")]
+    Open(Value),
 }
 
 /// Give a window the right to come to the front, if we have it.
@@ -131,12 +140,17 @@ pub fn show(w: &Window) -> std::io::Result<()> {
     say(w, &json!("show"))
 }
 
-pub fn offer(w: &Window) -> std::io::Result<()> {
-    say(w, &json!({ "offer": std::process::id() }))
+#[cfg(target_os = "macos")]
+pub fn open(w: &Window, what: &Value) -> std::io::Result<()> {
+    say(w, &json!({ "open": what }))
 }
 
-pub fn claim(w: &Window) -> std::io::Result<()> {
-    say(w, &json!({ "claim": std::process::id() }))
+pub fn offer(w: &Window, from: u32) -> std::io::Result<()> {
+    say(w, &json!({ "offer": from }))
+}
+
+pub fn claim(w: &Window, from: u32) -> std::io::Result<()> {
+    say(w, &json!({ "claim": from }))
 }
 
 pub fn give(w: &Window, p: &Package) -> std::io::Result<()> {
@@ -149,12 +163,16 @@ fn hear(s: &mut UnixStream) -> Result<Option<Message>, String> {
         return Ok(None);
     }
     let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-    let pid = |k: &str| v.get(k).and_then(Value::as_u64).map(|p| p as u32);
+    #[cfg(target_os = "macos")]
+    if let Some(o) = v.get("open") {
+        return Ok(Some(Message::Open(o.clone())));
+    }
+    let key = |k: &str| v.get(k).and_then(Value::as_u64).map(|p| p as u32);
     if let Some(a) = v.as_array() {
         return a.iter().map(Action::from_json).collect::<Result<_, _>>().map(|a| Some(Message::Run(a)));
-    } else if let Some(p) = pid("offer") {
+    } else if let Some(p) = key("offer") {
         return Ok(Some(Message::Offer(p)));
-    } else if let Some(p) = pid("claim") {
+    } else if let Some(p) = key("claim") {
         return Ok(Some(Message::Claim(p)));
     } else if let Some(t) = v.get("token").and_then(Value::as_str) {
         return Ok(Some(Message::Token(t.into())));
@@ -166,8 +184,19 @@ fn hear(s: &mut UnixStream) -> Result<Option<Message>, String> {
     Err("that window runs a different version of Sashlight".into())
 }
 
+/// A process has one window on Linux, and all of them on macOS.
+fn new_key() -> u32 {
+    if cfg!(target_os = "linux") {
+        return std::process::id();
+    }
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    // Process ids stay below 100000 there
+    std::process::id() * 1000 + COUNT.fetch_add(1, Relaxed) % 1000
+}
+
 pub struct Server {
     pub id: u64,
+    pub key: u32,
     pub name: String,
     pub title: String,
     pub temporary: bool,
@@ -186,7 +215,8 @@ impl Server {
         lock.lock()?;
         let taken = windows();
         let id = (1..).find(|i| !taken.iter().any(|w| w.id == *i)).unwrap();
-        let base = d.join(std::process::id().to_string());
+        let key = new_key();
+        let base = d.join(key.to_string());
         let sock = base.with_extension("sock");
         let _ = std::fs::remove_file(&sock);
         let l = UnixListener::bind(&sock)?;
@@ -207,7 +237,7 @@ impl Server {
                 };
             }
         });
-        let mut s = Server { id, name, title: String::new(), temporary, focused: 0, base, inbox };
+        let mut s = Server { id, key, name, title: String::new(), temporary, focused: 0, base, inbox };
         s.announce();
         Ok(s)
     }
@@ -243,6 +273,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut s = Server {
             id: 1,
+            key: 1,
             name: "a name".into(),
             title: String::new(),
             temporary: false,
@@ -274,6 +305,6 @@ mod tests {
         {
             assert_eq!(got(spec), want, "{spec}");
         }
-        assert_eq!(all[0].pid(), Some(102));
+        assert_eq!(all[0].key(), Some(102));
     }
 }

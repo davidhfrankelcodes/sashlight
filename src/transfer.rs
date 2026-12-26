@@ -153,6 +153,7 @@ fn receive_fds(s: &UnixStream, data: &mut [u8]) -> Result<Vec<OwnedFd>> {
     Ok(out)
 }
 
+#[cfg(target_os = "linux")]
 /// Start a window, called `name` unless that is empty, and give it the tab.
 pub fn send_to_new_window(name: &str, p: &Package) -> Result<()> {
     use std::os::unix::process::CommandExt;
