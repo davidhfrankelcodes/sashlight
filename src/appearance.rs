@@ -43,7 +43,7 @@ async fn follow(changed: impl Fn()) -> zbus::Result<()> {
     }
     let set = |v| {
         if let Some(n) = number(v) {
-            set(is_light(n, on("GNOME")));
+            set(is_light(n, on("GNOME") || on("X-Cinnamon")));
         }
     };
     let portal =
@@ -96,9 +96,10 @@ fn number(v: OwnedVariant) -> Option<u32> {
     }
 }
 
-/// 1 is dark and 2 is light. 0 means no preference, which is what GNOME calls its light style.
-fn is_light(n: u32, gnome: bool) -> bool {
-    n == 2 || (n == 0 && gnome)
+/// 1 is dark and 2 is light. 0 means no preference, which is what GNOME calls its light style, and
+/// programs are light with it in Cinnamon too.
+fn is_light(n: u32, light_by_default: bool) -> bool {
+    n == 2 || (n == 0 && light_by_default)
 }
 
 #[cfg(test)]

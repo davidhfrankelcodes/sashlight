@@ -51,11 +51,26 @@ fn take_turns() -> Result<(), Box<dyn std::error::Error>> {
         }
         set_shown(true);
         // The bar may start later than we do, or start again
-        let icon = Icon { windows: vec![] }.assume_sni_available(true).spawn().inspect_err(|_| set_shown(false))?;
+        let icon = Icon { windows: ipc::windows() }.assume_sni_available(true).spawn().inspect_err(|_| set_shown(false))?;
+        let _watcher = keep_up_to_date(icon.clone());
         wait_until(false);
         set_shown(false);
         icon.shutdown().wait();
     }
+}
+
+/// Some trays show the menu at the size it had before, so its windows have to be there when it opens.
+fn keep_up_to_date(icon: ksni::blocking::Handle<Icon>) -> Option<notify::RecommendedWatcher> {
+    use notify::Watcher;
+    let mut w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+        if e.is_ok_and(|e| !e.kind.is_access() && e.paths.iter().any(|p| p.extension().is_some_and(|x| x == "json"))) {
+            let windows = ipc::windows();
+            icon.update(|i| i.windows = windows);
+        }
+    })
+    .ok()?;
+    w.watch(&ipc::dir(), notify::RecursiveMode::NonRecursive).ok()?;
+    Some(w)
 }
 
 fn marker() -> PathBuf {

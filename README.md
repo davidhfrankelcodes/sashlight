@@ -121,7 +121,11 @@ this on the first line of `~/.config/xdg-terminals.list`:
 
     sashlight.desktop
 
-In Xfce, choose Sashlight under Settings → Default Applications → Utilities.
+In Xfce, choose Sashlight under Settings → Default Applications → Utilities. In Cinnamon, it's System
+Settings → Preferred Applications → Terminal.
+
+Started without arguments in a folder other than your home, as file managers do, it opens a tab in that
+folder, unless your default profile has a `startingDirectory` other than `~`.
 
 Others have a setting for it, or use `$TERMINAL`. What they need is `-e`, as in most terminals:
 
@@ -144,11 +148,12 @@ there when you ask by name. Set `autoHideWindow` to hide it when it loses focus.
 
 In GNOME, add it under Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts. In KDE
 Plasma, it's System Settings → Keyboard → Shortcuts → Add New → Command or Script. In Xfce, it's
-Settings → Keyboard → Application Shortcuts.
+Settings → Keyboard → Application Shortcuts, and in Cinnamon System Settings → Keyboard → Shortcuts →
+Custom Shortcuts.
 
 Hyprland needs its Lua config for this. On other Wayland desktops this one window goes through
 XWayland, which lets it place itself, and it always opens on the first monitor. Tested on
-GNOME 51, KDE Plasma 6 and Xfce 4.20.
+GNOME 51, KDE Plasma 6, Xfce 4.20 and Cinnamon 6.8.
 
 ## Tray icon
 
