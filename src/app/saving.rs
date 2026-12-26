@@ -138,6 +138,10 @@ impl App {
         self.window_id = w.id;
         self.restored = true;
         if !self.tiling {
+            if let Some([x, y]) = w.position {
+                self.position = w.position;
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(x, y)));
+            }
             if let Some([x, y]) = w.size.filter(|s| s.iter().all(|v| (100.0..20000.0).contains(v))) {
                 self.size = w.size;
                 self.reopen = Some((vec2(x, y), w.maximized, 8));
@@ -185,7 +189,7 @@ impl App {
         let place = if closing { self.place.get_now() } else { self.place.get() };
         // Tiled windows are often told that they're maximized, and mustn't ask for it later
         let maximized = !self.tiling && ctx.input(|i| i.viewport().maximized == Some(true));
-        let as_text = format!("{place:?} {:?} {maximized} {layout}", self.size);
+        let as_text = format!("{place:?} {:?} {:?} {maximized} {layout}", self.size, self.position);
         if !closing && as_text == self.saved.layout && !(new_text && (force || self.saved.text_at.elapsed() >= SAVE_TEXT)) {
             return;
         }
@@ -196,7 +200,7 @@ impl App {
         let text = keep.then(|| self.text_saver());
         let name = self.server.as_ref().map_or(String::new(), |s| s.name.clone());
         let mut w = state::Window::new(self.window_id.clone(), name, layout, place);
-        (w.size, w.maximized) = (self.size, maximized);
+        (w.size, w.maximized, w.position) = (self.size, maximized, self.position);
         self.saved.closed = closing;
         let save = move || state::save_window(w, text.map(|t| t()), closing);
         if force {

@@ -38,6 +38,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use winit::keyboard::{Key, KeyCode, NamedKey};
 
+/// X11 takes the focus away while a global shortcut is pressed. Losing it for this long is real.
+const GRAB_TIME: Duration = Duration::from_millis(400);
 pub const TAB_BAR: f32 = 40.0;
 
 /// From the left of a 16 point icon to the text after it, in tabs, menus and settings.
@@ -158,6 +160,10 @@ pub struct App {
     pub restored: bool,
     /// The size to open with again, whether to maximize after that, and how many more frames to try.
     reopen: Option<(egui::Vec2, bool, u8)>,
+    position: Option<[f32; 2]>,
+    /// Frames until the window is sure to be there. X11 ignores a level asked for before that.
+    level_in: u8,
+    lost_focus: Option<Instant>,
     /// The last size that wasn't from being maximized or full screen.
     size: Option<[f32; 2]>,
     pub activator: Option<crate::activate::Activator>,
@@ -268,6 +274,9 @@ impl App {
             unsized_quake: !quake::on_hyprland(),
             restored: false,
             reopen: None,
+            position: None,
+            level_in: 3,
+            lost_focus: None,
             size: None,
             activator: None,
             token: None,
@@ -660,14 +669,25 @@ impl App {
         let focused = ctx.input(|i| i.raw.focused);
         if focused != self.was_focused {
             self.was_focused = focused;
+            self.lost_focus = (!focused).then(Instant::now);
             if focused {
                 if let Some(s) = &mut self.server {
                     s.announce();
                 }
             } else if self.settings.globals.auto_hide_window && self.is_quake() && quake::on_hyprland() {
                 std::thread::spawn(|| quake::show(quake::Show::Off, std::process::id()));
-            } else if self.settings.globals.auto_hide_window {
+            }
+        }
+        if let Some(t) = self.lost_focus
+            && self.settings.globals.auto_hide_window
+            && !(self.is_quake() && quake::on_hyprland())
+        {
+            let left = GRAB_TIME.saturating_sub(t.elapsed());
+            if left.is_zero() {
+                self.lost_focus = None;
                 self.minimize(ctx);
+            } else {
+                ctx.request_repaint_after(left);
             }
         }
         if self.unsized_quake
@@ -911,9 +931,17 @@ impl App {
         }
         self.area = area;
         self.fit_grid(&ctx, full);
+        if self.on_top && self.level_in > 0 {
+            self.level_in -= 1;
+            if self.level_in == 0 {
+                self.apply_level(&ctx);
+            }
+            ctx.request_repaint();
+        }
         let normal = |v: &egui::ViewportInfo| ![v.maximized, v.fullscreen, v.minimized].contains(&Some(true));
         if self.reopen.is_none() && ctx.input(|i| normal(i.viewport())) {
             self.size = Some(full.size().round().into());
+            self.position = ctx.input(|i| i.viewport().outer_rect).filter(|_| !self.tiling).map(|r| r.min.round().into());
         }
         self.content(ui, area, focused, dark);
         if let Some(r) = side {

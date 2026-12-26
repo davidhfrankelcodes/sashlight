@@ -2787,6 +2787,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "winit",
+ "xkbcommon-dl",
  "zbus",
 ]
 
