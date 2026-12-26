@@ -674,7 +674,7 @@ impl Pane {
         if hovered && self.held.is_none() {
             let p = self.cell_at(pointer.unwrap(), origin, cell).0;
             self.link = find_link(&self.session.term.lock(), p, s.globals.detect_urls);
-            let icon = if self.link.is_some() && mods.ctrl {
+            let icon = if self.link.is_some() && mods.command {
                 CursorIcon::PointingHand
             } else if reporting {
                 CursorIcon::Default
@@ -694,7 +694,7 @@ impl Pane {
                     let (p, side) = self.cell_at(pos, origin, cell);
                     self.last_cell = p;
                     if button == PointerButton::Primary
-                        && modifiers.ctrl
+                        && modifiers.command
                         && let Some((_, _, url)) = &self.link
                     {
                         open_url(url);

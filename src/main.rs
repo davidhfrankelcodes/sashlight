@@ -1,8 +1,10 @@
 //! Sashlight: a Linux terminal in the style of Windows Terminal.
 
 mod actions;
+#[cfg(target_os = "linux")]
 mod activate;
 mod app;
+#[cfg(target_os = "linux")]
 mod appearance;
 mod boxdraw;
 mod cli;
@@ -10,6 +12,8 @@ mod clip;
 mod icon;
 mod input;
 mod ipc;
+#[cfg(target_os = "macos")]
+mod mac;
 mod menu;
 mod palette;
 mod pane;
@@ -22,8 +26,10 @@ mod sixel;
 mod snapshot;
 mod snippets;
 mod state;
+mod sys;
 mod text;
 mod transfer;
+#[cfg(target_os = "linux")]
 mod tray;
 mod tree;
 #[cfg(test)]
@@ -32,6 +38,8 @@ mod ui_tests;
 use actions::Action;
 use app::Origin;
 use eframe::egui;
+#[cfg(target_os = "macos")]
+use mac::{activate, appearance, tray};
 use serde_json::Value;
 use settings::{LaunchMode, Windowing};
 use std::process::ExitCode;
@@ -116,7 +124,7 @@ fn main() -> ExitCode {
         }
         ipc::Target::New(n) => name = n,
     }
-    if let Some(e) = missing_library(name == quake::NAME) {
+    if let Some(e) = cannot_open(name == quake::NAME) {
         eprintln!("sashlight: {e}");
         // Nobody sees that when we were started from a menu
         let _ = std::process::Command::new("notify-send").args(["-a", "Sashlight", "Sashlight can't start", &e]).status();
@@ -133,13 +141,18 @@ fn main() -> ExitCode {
 
 fn on_x11(is_quake: bool) -> bool {
     let set = |k| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    set("DISPLAY") && (!set("WAYLAND_DISPLAY") && !set("WAYLAND_SOCKET") || is_quake && quake::through_x11())
+    cfg!(target_os = "linux") && set("DISPLAY") && (!set("WAYLAND_DISPLAY") && !set("WAYLAND_SOCKET") || is_quake && quake::through_x11())
 }
 
 /// winit panics without this one, which not every X11 desktop comes with.
-fn missing_library(is_quake: bool) -> Option<String> {
+#[cfg(target_os = "linux")]
+fn cannot_open(is_quake: bool) -> Option<String> {
     (on_x11(is_quake) && xkbcommon_dl::x11::xkbcommon_x11_option().is_none())
         .then(|| "The library libxkbcommon-x11 is missing. Install libxkbcommon-x11, or libxkbcommon-x11-0 on Debian and Ubuntu.".into())
+}
+#[cfg(not(target_os = "linux"))]
+fn cannot_open(is_quake: bool) -> Option<String> {
+    is_quake.then(|| "Quake mode isn't available on macOS yet.".into())
 }
 
 fn save_snippets(mut s: settings::Settings, actions: &[Action]) -> ExitCode {
@@ -253,6 +266,7 @@ fn run(
     let bridge = Arc::new(input::Bridge::default());
     let app_bridge = bridge.clone();
     let mut event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event();
+    #[cfg(target_os = "linux")]
     if is_quake && quake::through_x11() {
         use winit::platform::x11::EventLoopBuilderExtX11;
         event_loop.with_x11();

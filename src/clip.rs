@@ -16,9 +16,9 @@ pub fn set(_: &egui::Context, text: String, _html: Option<String>) {
 pub fn get(_: &egui::Context) -> Option<String> {
     CLIP.with(|c| Some(c.borrow().clone()))
 }
-#[cfg(test)]
+#[cfg(any(test, not(target_os = "linux")))]
 pub fn set_primary(_: String) {}
-#[cfg(test)]
+#[cfg(any(test, not(target_os = "linux")))]
 pub fn get_primary() -> Option<String> {
     None
 }
@@ -46,7 +46,7 @@ pub fn get(ctx: &egui::Context) -> Option<String> {
     r
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "linux"))]
 pub fn set_primary(text: String) {
     use arboard::{LinuxClipboardKind, SetExtLinux};
     CLIP.with(|c| {
@@ -56,7 +56,7 @@ pub fn set_primary(text: String) {
     });
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "linux"))]
 pub fn get_primary() -> Option<String> {
     use arboard::{GetExtLinux, LinuxClipboardKind};
     CLIP.with(|c| c.borrow_mut().as_mut()?.get().clipboard(LinuxClipboardKind::Primary).text().ok())

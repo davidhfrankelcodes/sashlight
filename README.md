@@ -134,6 +134,14 @@ Others have a setting for it, or use `$TERMINAL`. What they need is `-e`, as in 
 That opens a window for this command alone, which closes when it ends (`--hold` keeps it open). These
 windows aren't restored later, and new tabs don't go there. `--app-id` sets what window rules see.
 
+## macOS
+
+Sashlight also builds and runs on macOS, but this is new and there is no app to download yet: run
+`cargo run --release` in a copy of this repository. The usual shortcuts work next to the ones from
+Windows Terminal, such as Cmd+C, Cmd+V, Cmd+T, Cmd+W and Cmd+comma. In `settings.json`, write Cmd
+as `win` or `cmd`. Quake mode and the tray icon are missing, and each window has its own icon in
+the Dock.
+
 ## Quake mode
 
 `sashlight --quake` drops a terminal down over the top half of the screen you're on, and hides it

@@ -312,7 +312,10 @@ mod tests {
         assert!(s.warnings.is_empty(), "{:?}", s.warnings);
         let l = from_settings(&s);
         assert_eq!(names(&l), ["|Status", "|ls -la↵", "Docker|Up", "Docker › More|Down"]);
-        assert_eq!((l[0].keys.as_str(), l[0].description.as_str()), ("Ctrl+Alt+S", "What changed"));
+        assert_eq!(
+            (l[0].keys.as_str(), l[0].description.as_str()),
+            (if cfg!(target_os = "macos") { "Ctrl+Option+S" } else { "Ctrl+Alt+S" }, "What changed")
+        );
         let c = commands(&s, None);
         assert_eq!(c[2].name, "Docker › Up");
         assert!(matches!(&c[1].body, Body::Run(a) if a.str("input") == Some("ls -la\r")));

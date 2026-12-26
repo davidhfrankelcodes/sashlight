@@ -26,6 +26,7 @@ pub struct Window {
     pub id: u64,
     pub name: String,
     /// Of the tab in front.
+    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "for the tray icon"))]
     pub title: String,
     /// Only there for one command, so nothing else should be opened in it.
     pub temporary: bool,
@@ -125,6 +126,7 @@ pub fn send(w: &Window, actions: &[Action]) -> std::io::Result<()> {
     say(w, &Value::Array(actions.iter().map(Action::to_json).collect()))
 }
 
+#[cfg_attr(target_os = "macos", expect(dead_code, reason = "for the tray icon"))]
 pub fn show(w: &Window) -> std::io::Result<()> {
     say(w, &json!("show"))
 }

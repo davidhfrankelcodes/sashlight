@@ -18,10 +18,17 @@ struct Ui {
     dir: tempfile::TempDir,
 }
 
+/// The bash that macOS comes with is from 2007, and doesn't know bracketed paste.
+const SHELL: &str = if cfg!(target_os = "macos") {
+    "env -i TERM=xterm-256color LC_ALL=en_US.UTF-8 PATH=/usr/bin:/bin HISTFILE= PS1='$ ' zsh -f +o promptsp"
+} else {
+    "env -i TERM=xterm-256color LC_ALL=C.UTF-8 HISTFILE= PS1='$ ' bash --noprofile --norc"
+};
+
 fn start_with(extra: Value, size: Vec2) -> Ui {
     let mut s = json!({
         "profiles": { "defaults": { "startingDirectory": "/", "bellStyle": "none" }, "list": [
-            { "name": "Shell", "guid": "{1}", "commandline": "env -i TERM=xterm-256color LC_ALL=C.UTF-8 HISTFILE= PS1='$ ' bash --noprofile --norc", "icon": "🐚" },
+            { "name": "Shell", "guid": "{1}", "commandline": SHELL, "icon": "🐚" },
             { "name": "Cat", "guid": "{2}", "commandline": "cat", "tabColor": "#B03060" } ] }
     });
     crate::settings::merge(&mut s, &extra);
@@ -327,7 +334,7 @@ fn multi_line_paste_asks_first() {
 fn mouse_selects_words_and_find_highlights() {
     let mut u = start(json!({}));
     u.see("$");
-    u.type_line("clear; echo alpha beta-gamma; seq 1 60; echo alpha");
+    u.type_line("printf '\\033c'; echo alpha beta-gamma; seq 1 60; echo alpha");
     u.see("60\nalpha");
     u.press("ctrl+shift+home");
     let p = u.app().pane().unwrap();
@@ -487,7 +494,7 @@ fn reloading_settings_keeps_what_a_pane_was_opened_with() {
 fn untrimmed_block_selection_keeps_its_width() {
     let mut u = start(json!({ "trimBlockSelection": false }));
     u.see("$");
-    u.type_line("clear; printf 'ab\\nabcdef\\n'");
+    u.type_line("printf '\\033c'; printf 'ab\\nabcdef\\n'");
     // Not just "abcdef", which the typed command also contains
     u.until("the output", |a| a.pane().is_some_and(|p| p.session.text().trim_end().starts_with("ab\nabcdef\n$")));
     let p = u.app().pane().unwrap();
@@ -1679,7 +1686,7 @@ fn random_input_never_panics() {
                 last = format!("{s:?}");
                 if let Some(p) = u.app().pane() {
                     // Half goes the long way: to a program that sends it back
-                    if s.len() % 2 == 0 {
+                    if s.len().is_multiple_of(2) {
                         p.session.write(s);
                         continue;
                     }

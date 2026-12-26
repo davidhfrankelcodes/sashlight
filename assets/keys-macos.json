@@ -1,0 +1,26 @@
+// Added to the key bindings in defaults.json on macOS
+[
+    { "keys": "win+c", "id": "Terminal.CopyToClipboard" },
+    { "keys": "win+v", "id": "Terminal.PasteFromClipboard" },
+    { "keys": "win+a", "id": "Terminal.SelectAll" },
+    { "keys": "win+f", "id": "Terminal.FindText" },
+    { "keys": "win+k", "id": "Terminal.ClearBuffer" },
+    { "keys": "win+t", "id": "Terminal.OpenNewTab" },
+    { "keys": "win+n", "id": "Terminal.OpenNewWindow" },
+    { "keys": "win+w", "id": "Terminal.ClosePane" },
+    { "keys": "win+shift+w", "id": "Terminal.CloseWindow" },
+    { "keys": "win+shift+p", "id": "Terminal.ToggleCommandPalette" },
+    { "keys": "win+,", "id": "Terminal.OpenSettingsUI" },
+    { "keys": "win+plus", "id": "Terminal.IncreaseFontSize" },
+    { "keys": "win+minus", "id": "Terminal.DecreaseFontSize" },
+    { "keys": "win+0", "id": "Terminal.ResetFontSize" },
+    { "keys": "win+1", "id": "Terminal.SwitchToTab0" },
+    { "keys": "win+2", "id": "Terminal.SwitchToTab1" },
+    { "keys": "win+3", "id": "Terminal.SwitchToTab2" },
+    { "keys": "win+4", "id": "Terminal.SwitchToTab3" },
+    { "keys": "win+5", "id": "Terminal.SwitchToTab4" },
+    { "keys": "win+6", "id": "Terminal.SwitchToTab5" },
+    { "keys": "win+7", "id": "Terminal.SwitchToTab6" },
+    { "keys": "win+8", "id": "Terminal.SwitchToTab7" },
+    { "keys": "win+9", "id": "Terminal.SwitchToLastTab" }
+]

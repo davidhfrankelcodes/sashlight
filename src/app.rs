@@ -47,6 +47,8 @@ pub const ICON_STEP: f32 = 24.0;
 
 const ACCENT: Color32 = Color32::from_rgb(0x4C, 0xA0, 0xE0);
 
+const MAC: bool = cfg!(target_os = "macos");
+
 struct Reopen {
     size: Option<egui::Vec2>,
     position: Option<Pos2>,
@@ -1236,14 +1238,19 @@ fn ring(sound: Option<&Value>) {
         Some(Value::Array(a)) => a.first().and_then(Value::as_str).map(settings::expand),
         _ => None,
     };
-    let file = custom.unwrap_or_else(|| "/usr/share/sounds/freedesktop/stereo/bell.oga".into());
+    let file = custom
+        .unwrap_or_else(|| if MAC { "/System/Library/Sounds/Tink.aiff" } else { "/usr/share/sounds/freedesktop/stereo/bell.oga" }.into());
     if std::path::Path::new(&file).exists() {
-        let _ = run_detached("pw-play", &[&file]) || run_detached("paplay", &[&file]);
+        let _ = MAC && run_detached("afplay", &[&file]) || run_detached("pw-play", &[&file]) || run_detached("paplay", &[&file]);
     }
 }
 
 fn notify(title: &str, body: &str) {
-    if !cfg!(test) {
+    if cfg!(test) {
+    } else if MAC {
+        let script = "on run a\ndisplay notification (item 2 of a) with title (item 1 of a)\nend run";
+        run_detached("osascript", &["-e", script, title, body]);
+    } else {
         run_detached("notify-send", &["--app-name=Sashlight", "--icon=sashlight", "--", title, body]);
     }
 }

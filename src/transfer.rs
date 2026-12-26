@@ -98,6 +98,11 @@ pub fn receive(s: &mut UnixStream) -> Result<Package> {
     Ok(Package { tab: c.tab, panes })
 }
 
+#[cfg(target_os = "linux")]
+const CLOEXEC: i32 = libc::MSG_CMSG_CLOEXEC;
+#[cfg(not(target_os = "linux"))]
+const CLOEXEC: i32 = 0;
+
 const fn control_len(fds: usize) -> usize {
     unsafe { libc::CMSG_SPACE((fds * 4) as u32) as usize }
 }
@@ -128,7 +133,7 @@ fn receive_fds(s: &UnixStream, data: &mut [u8]) -> Result<Vec<OwnedFd>> {
         let mut m: libc::msghdr = std::mem::zeroed();
         (m.msg_iov, m.msg_iovlen) = (&mut iov, 1);
         (m.msg_control, m.msg_controllen) = (control.as_mut_ptr().cast(), (control.len() * 8) as _);
-        let n = libc::recvmsg(s.as_raw_fd(), &mut m, libc::MSG_CMSG_CLOEXEC | libc::MSG_WAITALL);
+        let n = libc::recvmsg(s.as_raw_fd(), &mut m, CLOEXEC | libc::MSG_WAITALL);
         if n < 0 {
             return Err(Error::last_os_error());
         }
@@ -136,7 +141,9 @@ fn receive_fds(s: &UnixStream, data: &mut [u8]) -> Result<Vec<OwnedFd>> {
         if !c.is_null() && (*c).cmsg_type == libc::SCM_RIGHTS {
             let count = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / 4;
             for i in 0..count {
-                out.push(OwnedFd::from_raw_fd(libc::CMSG_DATA(c).cast::<i32>().add(i).read_unaligned()));
+                let fd = OwnedFd::from_raw_fd(libc::CMSG_DATA(c).cast::<i32>().add(i).read_unaligned());
+                crate::sys::close_on_exec(fd.as_raw_fd())?;
+                out.push(fd);
             }
         }
         if n as usize != data.len() {
