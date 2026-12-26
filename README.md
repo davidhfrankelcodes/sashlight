@@ -183,21 +183,37 @@ the icon opens its menu.
 
 ## Shell integration
 
-Prompt marks, "select command output" and pass/fail ticks on the scrollbar need the
-shell to say where prompts are (OSC 133). For bash:
+Prompt marks, "select command output", pass/fail ticks on the scrollbar and suggestions from
+your earlier commands need the shell to say where prompts are (OSC 133). For bash, at the end of `~/.bashrc`
+(Bash 5.1 or newer):
 
 ```bash
 if [ "$TERM_PROGRAM" = sashlight ]; then
   __sashlight_prompt() { local e=$?; printf '\e]133;D;%s\a\e]7;file://%s%s\a' "$e" "$HOSTNAME" "$PWD"; return $e; }
-  PROMPT_COMMAND="__sashlight_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-  PS1='\[\e]133;A\a\]'$PS1'\[\e]133;B\a\]'
+  __sashlight_mark() { [[ $PS1 == *'133;A'* ]] || PS1='\[\e]133;A\a\]'$PS1'\[\e]133;B\a\]'; }
+  PROMPT_COMMAND=(__sashlight_prompt "${PROMPT_COMMAND[@]}" __sashlight_mark)
   PS0='\e]133;C\a'$PS0
 fi
 ```
 
-Starship rebuilds `PS1` before every prompt, so with it these `PS1` marks are lost and
-Sashlight falls back to marking the line where you press Enter only if no OSC 133 arrives at all.
-Leave the snippet out in that case.
+For zsh, at the end of `~/.zshrc`:
+
+```zsh
+if [ "$TERM_PROGRAM" = sashlight ]; then
+  __sashlight_precmd() { printf '\e]133;D;%s\a\e]7;file://%s%s\a' "$?" "$HOST" "$PWD" }
+  __sashlight_preexec() { printf '\e]133;C\a' }
+  precmd_functions=(__sashlight_precmd $precmd_functions)
+  preexec_functions+=(__sashlight_preexec)
+  PS1=$'%{\e]133;A\a%}'$PS1$'%{\e]133;B\a%}'
+fi
+```
+
+With that, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> on macOS)
+lists the commands you ran in this pane and your snippets, filtered by what you have typed so far.
+The one you pick replaces that, and waits for you to press Enter. Commands of several lines aren't listed.
+
+In Bash this also works with prompts that are rebuilt every time, such as Starship's, as long as it
+comes after them. Without it, Sashlight marks the lines where you press Enter.
 
 ## Images
 
@@ -210,8 +226,7 @@ aren't saved: when a window comes back with its text, there is empty space where
 
 ## Not the same as Windows Terminal
 
-Missing so far: `globalSummon` for windows other than the quake one, custom pixel shaders,
-suggestions other than snippets, and JSON fragment extensions.
+Missing so far: `globalSummon` for windows other than the quake one, custom pixel shaders, and JSON fragment extensions.
 
 Different on Linux: blur behind a translucent window comes from your compositor;
 Wayland doesn't let a window place itself or, outside of the compositor's own menus, stay on top; each window is its own process.

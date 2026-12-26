@@ -10,6 +10,7 @@
     { "keys": "win+w", "id": "Terminal.ClosePane" },
     { "keys": "win+shift+w", "id": "Terminal.CloseWindow" },
     { "keys": "win+shift+p", "id": "Terminal.ToggleCommandPalette" },
+    { "keys": "win+shift+period", "id": "Terminal.Suggestions" },
     { "keys": "win+,", "id": "Terminal.OpenSettingsUI" },
     { "keys": "win+plus", "id": "Terminal.IncreaseFontSize" },
     { "keys": "win+minus", "id": "Terminal.DecreaseFontSize" },

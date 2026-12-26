@@ -205,19 +205,39 @@ impl App {
                 self.each_target(|p| p.send(b.clone()));
             }
             "showSuggestions" => {
-                let source = a.args.get("source").cloned().unwrap_or("all".into());
-                let wants = |s: &str| source == s || source.as_array().is_some_and(|l| l.iter().any(|v| v == s));
-                if !wants("tasks") && !wants("all") {
-                    self.toast("Only snippets (\"tasks\") can be suggested so far");
+                let source = a.args.get("source").cloned().unwrap_or("tasks".into());
+                let wants = |names: &[&str]| {
+                    let is = |v: &Value| v == "all" || names.iter().any(|n| v == n);
+                    is(&source) || source.as_array().is_some_and(|l| l.iter().any(is))
+                };
+                let (tasks, history) = (wants(&["tasks", "snippets"]), wants(&["commandHistory", "recentCommands"]));
+                let replaces = history || a.bool("useCommandline") == Some(true);
+                let (commands, typed, n) = self.pane().filter(|_| replaces).map(|p| p.session.commands()).unwrap_or_default();
+                let cwd = self.pane().and_then(|p| p.session.cwd());
+                let mut list = if tasks { snippets::commands(&self.settings, cwd.as_deref()) } else { vec![] };
+                if history {
+                    list.extend(commands.iter().map(|c| snippets::sending(c.clone(), c)));
+                }
+                if list.is_empty() {
+                    self.toast(if history {
+                        "There are no commands to suggest yet. That needs shell integration, see the README"
+                    } else {
+                        "There are no snippets yet"
+                    });
                     return true;
                 }
-                let cwd = self.pane().and_then(|p| p.session.cwd());
-                let list = snippets::commands(&self.settings, cwd.as_deref());
-                if list.is_empty() {
-                    self.toast("There are no snippets yet");
-                } else {
-                    self.palette = Some(Palette::menu("Snippets", list));
+                // What is picked takes the place of what was typed
+                let erase = "\x7f".repeat(n);
+                for c in &mut list {
+                    if let Body::Run(a) = &mut c.body
+                        && let Some(Value::String(input)) = a.args.get_mut("input")
+                    {
+                        input.insert_str(0, &erase);
+                    }
                 }
+                let mut p = Palette::menu(if history { "Suggestions" } else { "Snippets" }, list);
+                p.text = typed.trim().into();
+                self.palette = Some(p);
             }
             "saveSnippet" => {
                 let name = a.str("name").unwrap_or("").to_string();

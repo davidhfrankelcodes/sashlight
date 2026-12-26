@@ -23,9 +23,14 @@ impl Snippet {
     /// As a palette entry.
     fn command(self) -> Command {
         let name = if self.group.is_empty() { self.name } else { format!("{} › {}", self.group, self.name) };
-        let body = Body::Run(Action::new("sendInput", json!({ "input": self.input })));
-        Command { id: String::new(), name, description: self.description, body }
+        Command { description: self.description, ..sending(name, &self.input) }
     }
+}
+
+/// A palette entry that types something.
+pub fn sending(name: String, input: &str) -> Command {
+    let body = Body::Run(Action::new("sendInput", json!({ "input": input })));
+    Command { id: String::new(), name, description: String::new(), body }
 }
 
 /// Input on one line, with everything that can't be seen spelled out. Files from elsewhere may hide things.

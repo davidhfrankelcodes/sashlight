@@ -205,6 +205,7 @@
         // Snippets
         { "command": { "action": "splitPane", "type": "snippets" }, "id": "Terminal.OpenSnippetsPane" },
         { "command": { "action": "showSuggestions", "source": "tasks" }, "id": "Terminal.RunSnippet", "name": "Run snippet..." },
+        { "command": { "action": "showSuggestions", "source": "all" }, "id": "Terminal.Suggestions" },
         { "command": "saveSnippet", "id": "Terminal.SaveSnippet" },
 
         // Visual adjustments
@@ -291,6 +292,7 @@
         { "keys": "ctrl+shift+k", "id": "Terminal.ClearBuffer" },
         { "keys": "ctrl+plus", "id": "Terminal.IncreaseFontSize" },
         { "keys": "ctrl+minus", "id": "Terminal.DecreaseFontSize" },
+        { "keys": "ctrl+shift+period", "id": "Terminal.Suggestions" },
         { "keys": "ctrl+numpad_plus", "id": "Terminal.IncreaseFontSize" },
         { "keys": "ctrl+numpad_minus", "id": "Terminal.DecreaseFontSize" },
         { "keys": "ctrl+0", "id": "Terminal.ResetFontSize" },

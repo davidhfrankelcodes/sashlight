@@ -1226,6 +1226,95 @@ fn snippets_of_the_current_folder() {
     u.until("a second build", |a| a.pane().unwrap().session.text().matches("building8").count() == 2);
 }
 
+/// Set up the shell as the README says to.
+fn integrate(u: &mut Ui) {
+    let lang = if cfg!(target_os = "macos") { "```zsh\n" } else { "```bash\nif" };
+    let readme = include_str!("../README.md");
+    let i = readme.find(lang).unwrap() + lang.find('\n').unwrap() + 1;
+    let file = u.dir.path().join("rc");
+    std::fs::write(&file, &readme[i..i + readme[i..].find("```").unwrap()]).unwrap();
+    u.see("$");
+    u.type_line(&format!("TERM_PROGRAM=sashlight; . {}; printf '\\033c'", file.display()));
+    u.until("a marked prompt", |a| {
+        a.pane().is_some_and(|p| {
+            p.session.text().ends_with("$\n")
+                && !p.session.text().contains("sashlight")
+                && p.session.shared.integrated.load(std::sync::atomic::Ordering::Relaxed)
+        })
+    });
+}
+
+#[test]
+fn earlier_commands_are_suggested() {
+    let mut u = start(json!({ "initialCols": 80 }));
+    u.see("$");
+    // Nothing is known without shell integration
+    u.run("showSuggestions", json!({ "source": "commandHistory" }));
+    assert!(u.app().palette.is_none());
+    integrate(&mut u);
+    let commands = |u: &mut Ui| u.app().pane().unwrap().session.commands();
+    let long = format!("echo long$((1+1)) {}", "word ".repeat(30).trim());
+    for (c, out) in
+        [("echo one$((1+1))", "one2"), (long.as_str(), "long2"), ("echo 日本$((1+1))", "日本2"), ("echo one$((1+1))", "one2\n$")]
+    {
+        u.type_line(c);
+        u.until(out, |a| {
+            let p = a.pane().unwrap();
+            p.session.text().trim_end().ends_with('$') && p.session.commands().0.first().is_some_and(|f| f == c)
+        });
+        assert!(u.text().contains(out));
+    }
+    // Newest first, once, and on one line however it was wrapped
+    let all = ["echo one$((1+1))", "echo 日本$((1+1))", &long];
+    assert_eq!(commands(&mut u).0[..3], all);
+    assert_eq!((commands(&mut u).1.as_str(), commands(&mut u).2), ("", 0));
+
+    // What is typed filters the list, and makes way for what is picked. It doesn't run yet
+    for c in "echo 日".chars() {
+        u.app().bridge.push(KeyEv::press(Key::Character(c.to_string().into()), Default::default()));
+    }
+    u.until("what was typed", |a| a.pane().unwrap().session.commands().1 == "echo 日");
+    assert_eq!(commands(&mut u).2, 6);
+    u.press("ctrl+shift+period");
+    assert_eq!(u.app().palette.as_ref().unwrap().text, "echo 日");
+    u.shot("suggestions");
+    u.egui_key(egui::Key::Enter);
+    u.until("the picked command", |a| a.pane().unwrap().session.commands().1 == "echo 日本$((1+1))");
+    std::thread::sleep(Duration::from_millis(100));
+    u.steps(2);
+    assert_eq!(u.text().matches("日本2").count(), 1);
+    u.press("enter");
+    u.until("it to run", |a| a.pane().unwrap().session.text().matches("日本2").count() == 2);
+
+    // A command of several lines would run half of itself
+    u.until("the prompt", |a| a.pane().unwrap().session.text().trim_end().ends_with('$'));
+    u.type_line("echo three \\");
+    u.type_line("four");
+    u.see("three four\n");
+    u.until("the prompt", |a| a.pane().unwrap().session.text().trim_end().ends_with('$'));
+    assert!(!commands(&mut u).0.iter().any(|c| c.contains("three") || c.contains("four")), "{:?}", commands(&mut u).0);
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn prompts_that_are_made_anew_keep_their_marks() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.type_line(r"make() { PS1='\w $((n+=1))\n$ '; }; PROMPT_COMMAND=make; PS0='>'");
+    u.see("/ 1\n$");
+    integrate(&mut u);
+    for c in ["echo a$((1+1))", "false"] {
+        u.type_line(c);
+        u.until(c, |a| a.pane().unwrap().session.commands().0.first().is_some_and(|f| f == c));
+    }
+    u.until("the prompt", |a| a.pane().unwrap().session.text().trim_end().ends_with('$'));
+    let p = u.app().pane().unwrap();
+    assert_eq!(p.session.commands().0, ["false", "echo a$((1+1))"]);
+    use crate::session::Outcome::{Failed, Ok, Unknown};
+    let marks: Vec<_> = p.session.marks(&p.session.term.lock()).into_iter().map(|m| m.outcome).collect();
+    assert_eq!(marks, [Ok, Failed, Unknown]);
+}
+
 #[test]
 fn saving_snippets() {
     let mut u = start(with_snippets());

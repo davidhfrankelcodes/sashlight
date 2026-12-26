@@ -193,6 +193,9 @@ impl Action {
                 let colors = if colors.is_empty() { "default colors".into() } else { colors.join(", ") };
                 return format!("Color selection, {colors}{}", if s("matchMode") == "all" { ", all matches" } else { "" });
             }
+            "showSuggestions" if self.args.get("source").is_some_and(|s| *s != "tasks" && *s != "snippets") => {
+                return "Suggestions...".into();
+            }
             "adjustOpacity" => return format!("Set background opacity to {}%", self.f64("opacity").unwrap_or(100.0)),
             "switchToTab" => {
                 let i = self.f64("index").unwrap_or(0.0);
