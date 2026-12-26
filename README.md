@@ -136,8 +136,16 @@ windows aren't restored later, and new tabs don't go there. `--app-id` sets what
 
 ## macOS
 
-Sashlight also builds and runs on macOS, but this is new and there is no app to download yet: run
-`cargo run --release` in a copy of this repository. The usual shortcuts work next to the ones from
+Sashlight also runs on macOS, but this is new. To build the app, run this in a copy of this
+repository on a Mac, and move `Sashlight.app` to your Applications folder:
+
+    macos/bundle.sh .
+
+For the command line options, link the program inside it to a folder in your `PATH`:
+
+    ln -s /Applications/Sashlight.app/Contents/MacOS/sashlight /usr/local/bin/sashlight
+
+The usual shortcuts work next to the ones from
 Windows Terminal, such as Cmd+C, Cmd+V, Cmd+T, Cmd+W and Cmd+comma. In `settings.json`, write Cmd
 as `win` or `cmd`. Quake mode and the tray icon are missing, and each window has its own icon in
 the Dock.

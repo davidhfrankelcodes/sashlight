@@ -10,6 +10,8 @@ import json, os, re, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Crates that share a file here
 SHARED = {n: "egui" for n in "ecolor eframe egui egui-wgpu egui-winit egui_glow emath epaint epaint_default_fonts".split()}
+# These are all from one repository too
+FROM_OBJC2 = re.compile(r"objc2(-.*)?|objc-sys|block2|dispatch2")
 OTHER = [
     ("Windows Terminal (parts of the default settings and color schemes)", "MIT", "https://github.com/microsoft/terminal", "windows-terminal"),
     ("The Rust standard library", "MIT OR Apache-2.0", "https://github.com/rust-lang/rust", "rust-std"),
@@ -64,7 +66,7 @@ def add(title, found):
 for title, terms, url, file in OTHER:
     add(f"{title}: {terms}, {url}", own(file))
 for p in crates():
-    found = own(SHARED.get(p["name"], p["name"])) + bundled(os.path.dirname(p["manifest_path"]))
+    found = own("objc2" if FROM_OBJC2.fullmatch(p["name"]) else SHARED.get(p["name"], p["name"])) + bundled(os.path.dirname(p["manifest_path"]))
     if not any(found):
         missing.append(f"{p['name']} {p['version']} ({p['license']}, {p['repository']})")
     add(f"{p['name']} {p['version']}: {p['license']}, {p['repository'] or 'https://crates.io/crates/' + p['name']}", found)

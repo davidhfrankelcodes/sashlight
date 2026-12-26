@@ -2776,6 +2776,8 @@ dependencies = [
  "ksni",
  "libc",
  "notify",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "open",
  "postcard",
  "resvg",
