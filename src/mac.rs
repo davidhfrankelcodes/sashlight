@@ -158,6 +158,19 @@ impl Window {
         Window { app: Wrapper { inner, bridge, mods: Default::default() }, contents, id, ended, gl, flow: ControlFlow::Wait }
     }
 
+    /// egui doesn't ask macOS whether a window is still minimized, and draws nothing until it knows.
+    fn notice_restored(&self) {
+        let (Some(id), Some(ctx)) = (self.id.get(), self.app.bridge.ctx.lock().unwrap().clone()) else { return };
+        if ctx.input(|i| i.viewport().minimized) != Some(true) {
+            return;
+        }
+        // Safe: winit has just told us about this window, whose address this is
+        let there: bool = unsafe { objc2::msg_send![&*(u64::from(id) as *const AnyObject), isMiniaturized] };
+        if !there {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+    }
+
     /// Have it deal with something. Each window has its own OpenGL context, which eframe takes to be
     /// the current one. It would otherwise draw with another window's textures, or delete them.
     fn run(&mut self, el: &ActiveEventLoop, f: impl FnOnce(&mut Wrapper<EframeWinitApplication<'static>>)) {
@@ -265,6 +278,10 @@ impl ApplicationHandler<UserEvent> for Host {
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
         if let Some(w) = self.windows.iter_mut().find(|w| w.id.get() == Some(id)) {
+            use WindowEvent::{Focused, KeyboardInput, MouseInput, Occluded};
+            if matches!(e, Occluded(false) | Focused(true) | KeyboardInput { .. } | MouseInput { .. }) {
+                w.notice_restored();
+            }
             w.run(el, |w| w.window_event(el, id, e));
         }
         self.settle(el);
