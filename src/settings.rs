@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+const MAC_KEYS_JSON: &str = include_str!("../assets/keys-macos.json");
 pub const DEFAULTS_JSON: &str = include_str!("../assets/defaults.json");
 
 /// `#rgb`, `#rrggbb` or `#rrggbbaa`.
@@ -496,6 +497,8 @@ fn generated_profiles() -> Vec<Value> {
             "pwsh" => "PowerShell".into(),
             b => b[..1].to_uppercase() + &b[1..],
         };
+        // Apps get a bare PATH on macOS, and login shells complete it
+        let line = if cfg!(target_os = "macos") && base != "elvish" { format!("{line} -l") } else { line.into() };
         out.push(json!({ "guid": guid_for(base), "name": name, "commandline": line, "source": "Sashlight.Shells", "hidden": false }));
     }
     out
@@ -602,7 +605,11 @@ impl Settings {
     }
 
     pub fn resolve(path: PathBuf, user: Value, mut warnings: Vec<String>) -> Self {
-        let defaults = parse_jsonc(DEFAULTS_JSON).expect("built-in defaults.json is valid");
+        let mut defaults = parse_jsonc(DEFAULTS_JSON).expect("built-in defaults.json is valid");
+        if cfg!(target_os = "macos") {
+            let keys = parse_jsonc(MAC_KEYS_JSON).expect("built-in keys-macos.json is valid");
+            defaults["keybindings"].as_array_mut().unwrap().extend(keys.as_array().unwrap().iter().cloned());
+        }
         let mut g = defaults.clone();
         if let (Some(g), Some(u)) = (g.as_object_mut(), user.as_object()) {
             for k in ["profiles", "schemes", "themes", "actions", "keybindings"] {

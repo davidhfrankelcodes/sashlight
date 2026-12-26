@@ -4,6 +4,7 @@ use crate::cli::split_words;
 use crate::settings::{Profile, expand};
 use crate::sixel::{self, Image, Images};
 use crate::snapshot::{Snapshot, Text};
+use crate::sys;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
@@ -17,7 +18,7 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -312,6 +313,10 @@ impl Session {
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .into();
+        // Started from the Dock there is none, and programs then take text for ASCII
+        if cfg!(target_os = "macos") && ["LC_ALL", "LC_CTYPE", "LANG"].iter().all(|k| std::env::var_os(k).is_none()) {
+            env.insert("LANG".into(), "en_US.UTF-8".into());
+        }
         env.insert("PWD".into(), dir.to_string_lossy().into());
         env.extend(p.environment.iter().map(|(k, v)| (k.clone(), expand(v))));
         let opts = tty::Options {
@@ -320,7 +325,7 @@ impl Session {
             drain_on_exit: false,
             env,
         };
-        let pty = match tty::new(&opts, win, 0) {
+        let (pty, other_end) = match sys::start(&opts, win) {
             Ok(p) => p,
             Err(e) => {
                 s.fail(&line, &e.to_string());
@@ -346,7 +351,7 @@ impl Session {
         // `pty` stays around to collect the exit status, but mustn't keep the terminal open: the
         // session may move to another window, and closing it there has to hang up the program.
         if let Ok(null) = File::open("/dev/null") {
-            unsafe { libc::dup3(null.as_raw_fd(), fd, libc::O_CLOEXEC) };
+            sys::replace(fd, &null);
         }
         let shared = s.shared.clone();
         std::thread::spawn(move || {
@@ -357,6 +362,7 @@ impl Session {
                     break;
                 }
             }
+            other_end.close_when_read();
             let status = unsafe { info.si_status() };
             shared.ended(if info.si_code == libc::CLD_EXITED { Ok(status) } else { Err(status) }, &drained);
             drop(pty);
@@ -406,12 +412,8 @@ impl Session {
         let ended = self.exited || self.shared.exit.lock().unwrap().status.is_some();
         let mut relay = None;
         if let (Some(pid), false) = (self.pid, ended) {
-            let ready = (|| {
-                let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
-                if pidfd < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd) };
+            let ready: std::io::Result<_> = (|| {
+                let pidfd = sys::watch(pid)?;
                 let pty = self.pty.as_ref().ok_or(std::io::ErrorKind::NotFound)?.try_clone()?.into();
                 let (status, relay) = std::io::pipe()?;
                 Ok((Fds { pty, pidfd, status: status.into() }, File::from(OwnedFd::from(relay))))
@@ -478,6 +480,7 @@ impl Session {
         }
         let Some(fds) = fds else { return s };
         s.pid = state.pid;
+        let pid = state.pid.unwrap_or(0);
         let drained = match s.connect(fds.pty.into(), rx, state.unread) {
             Ok(d) => d,
             Err(e) => {
@@ -487,7 +490,7 @@ impl Session {
         };
         let shared = s.shared.clone();
         std::thread::spawn(move || {
-            let r = await_exit(fds.status.into(), &fds.pidfd);
+            let r = await_exit(fds.status.into(), &fds.pidfd, pid);
             shared.ended(r, &drained);
         });
         s
@@ -541,9 +544,7 @@ impl Session {
     /// Where the shell says it is, or failing that, where the kernel says it is.
     pub fn cwd(&self) -> Option<String> {
         let told = self.shared.cwd.lock().unwrap().clone().filter(|d| std::path::Path::new(d).is_dir());
-        told.or_else(|| {
-            std::fs::read_link(format!("/proc/{}/cwd", self.pid.filter(|_| !self.exited)?)).ok().map(|p| p.to_string_lossy().into_owned())
-        })
+        told.or_else(|| sys::cwd(self.pid.filter(|_| !self.exited)?))
     }
 
     /// The name of a program running in front of the shell, if any.
@@ -553,7 +554,7 @@ impl Session {
         if fg <= 0 || fg == pid {
             return None;
         }
-        std::fs::read_to_string(format!("/proc/{fg}/comm")).ok().map(|s| s.trim().to_string())
+        sys::name(fg)
     }
 
     /// Mark the cursor's line as a prompt, for shells without integration.
@@ -663,35 +664,13 @@ impl Shared {
 
 /// Wait for a program that isn't our child. Its parent sends the status, unless that is gone by
 /// then, in which case the kernel is asked.
-fn await_exit(mut status: File, pidfd: &OwnedFd) -> Result<i32, i32> {
+fn await_exit(mut status: File, pidfd: &OwnedFd, pid: i32) -> Result<i32, i32> {
     let mut b = [0u8; 5];
     if status.read_exact(&mut b).is_ok() {
         let n = i32::from_ne_bytes([b[1], b[2], b[3], b[4]]);
         return if b[0] == 0 { Ok(n) } else { Err(n) };
     }
-    let mut p = libc::pollfd { fd: pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    while unsafe { libc::poll(&mut p, 1, -1) } < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {}
-    // struct pidfd_info, as of its first version. The status appears once init has reaped the program.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Info {
-        mask: u64,
-        cgroup: u64,
-        ids: [u32; 11],
-        exit_code: i32,
-    }
-    const GET_INFO: u64 = 3 << 30 | (size_of::<Info>() as u64) << 16 | 0xFF << 8 | 11;
-    const EXIT: u64 = 1 << 3;
-    for _ in 0..20 {
-        let mut i = Info { mask: EXIT, ..Default::default() };
-        if unsafe { libc::ioctl(pidfd.as_raw_fd(), GET_INFO as _, &mut i) } == 0 && i.mask & EXIT != 0 {
-            let c = i.exit_code;
-            return if libc::WIFSIGNALED(c) { Err(libc::WTERMSIG(c)) } else { Ok(libc::WEXITSTATUS(c)) };
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    // Kernels before 6.15 can't say
-    Ok(0)
+    sys::await_exit(pidfd, pid)
 }
 
 impl Drop for Session {
@@ -902,7 +881,7 @@ fn handle_csi(csi: &str, shared: &Shared, tx: &Sender<Vec<u8>>) {
 }
 
 fn is_this_machine(host: &str) -> bool {
-    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let name = sys::hostname();
     let short = |h: &str| h.trim().split('.').next().unwrap_or("").to_lowercase();
     host.is_empty() || short(host) == "localhost" || host == "127.0.0.1" || short(host) == short(&name)
 }

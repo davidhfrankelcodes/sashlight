@@ -283,7 +283,7 @@ impl Chord {
                 "ctrl" => mods.ctrl = true,
                 "alt" => mods.alt = true,
                 "shift" => mods.shift = true,
-                "win" | "super" => mods.win = true,
+                "win" | "super" | "cmd" => mods.win = true,
                 "" => return Err(format!("\"{s}\" doesn't name a key")),
                 _ if key.is_some() || plus => return Err(format!("\"{s}\" names more than one key")),
                 k => key = Some(canonical_key(k)),
@@ -328,7 +328,8 @@ impl Chord {
     }
     pub fn display(&self) -> String {
         let mut v = vec![];
-        for (on, n) in [(self.mods.win, "Super"), (self.mods.ctrl, "Ctrl"), (self.mods.alt, "Alt"), (self.mods.shift, "Shift")] {
+        let (win, alt) = if cfg!(target_os = "macos") { ("Cmd", "Option") } else { ("Super", "Alt") };
+        for (on, n) in [(self.mods.win, win), (self.mods.ctrl, "Ctrl"), (self.mods.alt, alt), (self.mods.shift, "Shift")] {
             if on {
                 v.push(n.to_string());
             }
@@ -537,7 +538,10 @@ mod tests {
         for bad in ["ctrl", "ctrl+a+b", "ctrl+wat", ""] {
             assert!(Chord::parse(bad).is_err(), "{bad}");
         }
-        assert_eq!(Chord::parse("alt+shift+plus").unwrap().display(), "Alt+Shift++");
+        assert_eq!(
+            Chord::parse("alt+shift+plus").unwrap().display(),
+            if cfg!(target_os = "macos") { "Option+Shift++" } else { "Alt+Shift++" }
+        );
     }
 
     #[test]
