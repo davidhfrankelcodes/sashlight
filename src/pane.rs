@@ -12,6 +12,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::{RegexIter, RegexSearch};
+use alacritty_terminal::vte::ansi;
 use eframe::egui::{self, Color32, CursorIcon, Event, Modifiers, PointerButton, Pos2, Rect, Sense, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
@@ -211,6 +212,49 @@ impl Pane {
 
     pub fn has_selection(&self) -> bool {
         self.session.term.lock().selection.as_ref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// Give the selected text these colors, or with `all`, that text everywhere.
+    pub fn color_selection(&mut self, fg: Option<ansi::Color>, bg: Option<ansi::Color>, all: bool) {
+        {
+            let mut t = self.session.term.lock();
+            let Some(r) = t.selection.as_ref().and_then(|s| s.to_range(&t)) else { return };
+            let mut spans = if r.is_block {
+                (r.start.line.0..=r.end.line.0).map(|l| (Point::new(Line(l), r.start.column), Point::new(Line(l), r.end.column))).collect()
+            } else {
+                vec![(r.start, r.end)]
+            };
+            if all {
+                let (from, to) = (Point::new(t.topmost_line(), Column(0)), Point::new(t.bottommost_line(), t.last_column()));
+                let mut found = vec![];
+                for (a, b) in &spans {
+                    let text = t.bounds_to_string(*a, *b);
+                    // Matches don't go past the end of a line
+                    let text = if r.is_block { text.trim_end() } else { text.trim_end_matches('\n') };
+                    if text.trim().is_empty() || text.contains('\n') {
+                        continue;
+                    }
+                    let Ok(mut re) = RegexSearch::new(&format!("(?i){}", escape_regex(text))) else { continue };
+                    found.extend(RegexIter::new(from, to, Direction::Right, &t, &mut re).take(10_000).map(|m| (*m.start(), *m.end())));
+                }
+                spans.extend(found);
+            }
+            let width = t.columns();
+            let grid = t.grid_mut();
+            for (a, b) in spans {
+                let mut p = a;
+                while p <= b {
+                    let cell = &mut grid[p];
+                    cell.fg = fg.unwrap_or(ansi::Color::Named(ansi::NamedColor::Foreground));
+                    cell.bg = bg.unwrap_or(ansi::Color::Named(ansi::NamedColor::Background));
+                    // Only what says how wide and long things are stays, as in Windows Terminal
+                    cell.flags &= Flags::WRAPLINE | Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+                    p = if p.column.0 + 1 < width { Point::new(p.line, p.column + 1) } else { Point::new(p.line + 1, Column(0)) };
+                }
+            }
+        }
+        self.session.shared.generation.fetch_add(1, Relaxed);
+        self.clear_selection();
     }
 
     pub fn clear_selection(&mut self) {

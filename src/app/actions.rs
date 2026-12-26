@@ -319,6 +319,10 @@ impl App {
             "clearAllMarks" | "clearMark" => p.session.clear_marks(),
             "selectCommand" => p.select_mark(a.str("direction").unwrap_or("prev"), false),
             "selectOutput" => p.select_mark(a.str("direction").unwrap_or("prev"), true),
+            "experimental.colorSelection" => {
+                let color = |k: &str| a.str(k).and_then(crate::actions::cell_color);
+                p.color_selection(color("foreground"), color("background"), a.str("matchMode") == Some("all"));
+            }
             "find" => p.open_search(),
             "findMatch" => {
                 if p.search.is_none() {
