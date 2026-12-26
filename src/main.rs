@@ -105,6 +105,12 @@ fn main() -> ExitCode {
         }
         ipc::Target::New(n) => name = n,
     }
+    if let Some(e) = missing_library(name == quake::NAME) {
+        eprintln!("sashlight: {e}");
+        // Nobody sees that when we were started from a menu
+        let _ = std::process::Command::new("notify-send").args(["-a", "Sashlight", "Sashlight can't start", &e]).status();
+        return ExitCode::FAILURE;
+    }
     match run(settings, cli, name, adopted, restore) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -112,6 +118,14 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// winit panics without this one, which not every X11 desktop comes with.
+fn missing_library(is_quake: bool) -> Option<String> {
+    let set = |k| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    let x11 = !set("WAYLAND_DISPLAY") && !set("WAYLAND_SOCKET") || is_quake && quake::through_x11();
+    (x11 && set("DISPLAY") && xkbcommon_dl::x11::xkbcommon_x11_option().is_none())
+        .then(|| "The library libxkbcommon-x11 is missing. Install libxkbcommon-x11, or libxkbcommon-x11-0 on Debian and Ubuntu.".into())
 }
 
 fn save_snippets(mut s: settings::Settings, actions: &[Action]) -> ExitCode {

@@ -17,7 +17,8 @@ Download the archive for your machine from
 
     tar xzf sashlight-*-linux-*.tar.gz --strip-components=1 -C ~/.local
 
-Release builds need glibc 2.39 or newer. To build it yourself with a current stable Rust:
+Release builds need glibc 2.39 or newer. On X11 (Xfce, for example) you also need `libxkbcommon-x11`,
+which Debian and Ubuntu call `libxkbcommon-x11-0`. To build it yourself with a current stable Rust:
 
     ./install.sh      # builds, then installs to ~/.local
 
@@ -120,6 +121,8 @@ this on the first line of `~/.config/xdg-terminals.list`:
 
     sashlight.desktop
 
+In Xfce, choose Sashlight under Settings → Default Applications → Utilities.
+
 Others have a setting for it, or use `$TERMINAL`. What they need is `-e`, as in most terminals:
 
     sashlight --title Monitor -e htop -d 5
@@ -140,11 +143,12 @@ It is a window named `_quake`, so `sashlight -w _quake nt htop` opens a tab in i
 there when you ask by name. Set `autoHideWindow` to hide it when it loses focus.
 
 In GNOME, add it under Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts. In KDE
-Plasma, it's System Settings → Keyboard → Shortcuts → Add New → Command or Script.
+Plasma, it's System Settings → Keyboard → Shortcuts → Add New → Command or Script. In Xfce, it's
+Settings → Keyboard → Application Shortcuts.
 
 Hyprland needs its Lua config for this. On other Wayland desktops this one window goes through
 XWayland, which lets it place itself, and it always opens on the first monitor. Tested on
-GNOME 51 and KDE Plasma 6.
+GNOME 51, KDE Plasma 6 and Xfce 4.20.
 
 ## Tray icon
 

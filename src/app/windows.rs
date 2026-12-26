@@ -209,7 +209,9 @@ impl App {
             return;
         }
         if self.is_quake() && !quake::on_hyprland() {
-            let shown = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+            // The shortcut that got us here may have taken the focus
+            let just_lost = self.lost_focus.is_some_and(|t| t.elapsed() < GRAB_TIME);
+            let shown = ctx.input(|i| (i.focused || just_lost) && i.viewport().minimized != Some(true));
             ctx.send_viewport_cmd(ViewportCommand::Minimized(shown));
             if !shown {
                 self.take_focus(ctx);
