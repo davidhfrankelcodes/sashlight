@@ -211,7 +211,7 @@ aren't saved: when a window comes back with its text, there is empty space where
 ## Not the same as Windows Terminal
 
 Missing so far: `globalSummon` for windows other than the quake one, custom pixel shaders,
-suggestions other than snippets, JSON fragment extensions, and `experimental.colorSelection`.
+suggestions other than snippets, and JSON fragment extensions.
 
 Different on Linux: blur behind a translucent window comes from your compositor;
 Wayland doesn't let a window place itself or, outside of the compositor's own menus, stay on top; each window is its own process.

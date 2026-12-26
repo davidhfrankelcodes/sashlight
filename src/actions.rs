@@ -1,7 +1,9 @@
 //! Commands: everything a key, menu, palette entry or CLI subcommand can do is an `Action`,
 //! a name plus JSON arguments, exactly as written in settings.json.
 
+use crate::settings::Color;
 use crate::settings::{Profile, Scheme, arr};
+use alacritty_terminal::vte::ansi;
 use serde_json::{Map, Value, json};
 
 /// Action name, and the label the palette shows when a command has no name of its own.
@@ -128,6 +130,18 @@ impl Action {
                 Action::from_json(a)?;
             }
         }
+        if name == "experimental.colorSelection" {
+            for k in ["foreground", "background"] {
+                if let Some(c) = args.get(k).filter(|c| !c.is_null())
+                    && c.as_str().and_then(cell_color).is_none()
+                {
+                    return Err(format!("the {k} {c} isn't a color like \"#rrggbb\" or \"i0c\""));
+                }
+            }
+            if args.get("matchMode").is_some_and(|m| !["none", "all"].contains(&m.as_str().unwrap_or(""))) {
+                return Err("\"matchMode\" is either \"none\" or \"all\"".into());
+            }
+        }
         Ok(Action { name, args })
     }
     pub fn to_json(&self) -> Value {
@@ -172,6 +186,12 @@ impl Action {
                 } else {
                     format!("Increase background opacity by {n}%")
                 };
+            }
+            "experimental.colorSelection" => {
+                let given = |k: &str| self.str(k).map(|c| format!("{k}: {c}"));
+                let colors: Vec<_> = [given("foreground"), given("background")].into_iter().flatten().collect();
+                let colors = if colors.is_empty() { "default colors".into() } else { colors.join(", ") };
+                return format!("Color selection, {colors}{}", if s("matchMode") == "all" { ", all matches" } else { "" });
             }
             "adjustOpacity" => return format!("Set background opacity to {}%", self.f64("opacity").unwrap_or(100.0)),
             "switchToTab" => {
@@ -512,6 +532,15 @@ pub fn build(defaults: &Value, user: &Value, profiles: &[Profile], schemes: &[Sc
     m
 }
 
+/// A color of text: `#rrggbb`, or `iNN` with the number of one in the color scheme, in hex.
+pub fn cell_color(s: &str) -> Option<ansi::Color> {
+    if let Some(n) = s.strip_prefix('i').filter(|n| n.len() == 2) {
+        return u8::from_str_radix(n, 16).ok().map(|n| ansi::Color::Indexed(n.min(15)));
+    }
+    let Color(r, g, b, _) = Color::parse(s)?;
+    Some(ansi::Color::Spec(ansi::Rgb { r, g, b }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,6 +555,20 @@ mod tests {
             Body::Run(a) => Some(a.clone()),
             Body::Menu(_) => None,
         }
+    }
+
+    #[test]
+    fn color_selection() {
+        let get = |v| Action::from_json(&v).map(|a| a.label());
+        let a = |k: &str, c: &str| json!({ "action": "experimental.colorSelection", k: c });
+        assert_eq!(get(a("foreground", "#f00")).unwrap(), "Color selection, foreground: #f00");
+        assert_eq!(get(a("matchMode", "all")).unwrap(), "Color selection, default colors, all matches");
+        for (k, bad) in [("foreground", "red"), ("background", "i1"), ("background", "izz"), ("matchMode", "some")] {
+            assert!(get(a(k, bad)).is_err(), "{bad}");
+        }
+        assert_eq!(cell_color("i0c"), Some(ansi::Color::Indexed(12)));
+        assert_eq!(cell_color("iff"), Some(ansi::Color::Indexed(15)));
+        assert_eq!(cell_color("#102030"), Some(ansi::Color::Spec(ansi::Rgb { r: 16, g: 32, b: 48 })));
     }
 
     #[test]

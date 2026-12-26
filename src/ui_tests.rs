@@ -491,6 +491,74 @@ fn reloading_settings_keeps_what_a_pane_was_opened_with() {
 }
 
 #[test]
+fn selected_text_can_be_colored() {
+    use alacritty_terminal::index::{Column, Line, Point, Side};
+    use alacritty_terminal::selection::{Selection, SelectionType};
+    use alacritty_terminal::term::cell::Flags;
+    use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+    let color = |id: &str, extra: Value| {
+        let mut c = json!({ "action": "experimental.colorSelection" });
+        crate::settings::merge(&mut c, &extra);
+        json!({ "command": c, "id": id })
+    };
+    let mut u = start(json!({
+        "actions": [
+            color("one", json!({ "foreground": "i0c", "background": "#102030" })),
+            color("all", json!({ "foreground": "#fff", "matchMode": "all" })) ],
+        "keybindings": [ { "keys": "ctrl+shift+1", "id": "one" }, { "keys": "ctrl+shift+2", "id": "all" } ]
+    }));
+    u.see("$");
+    u.type_line("printf '\\033c\\033[1mone.\\033[m two ONE. onex\\n日本 one.\\n'");
+    u.until("the output", |a| a.pane().is_some_and(|p| p.session.text().starts_with("one. two ONE. onex\n日本 one.\n$")));
+    let select = |u: &mut Ui, kind, a: (i32, usize), b: (i32, usize)| {
+        let mut s = Selection::new(kind, Point::new(Line(a.0), Column(a.1)), Side::Left);
+        s.update(Point::new(Line(b.0), Column(b.1)), Side::Right);
+        u.app().pane().unwrap().session.term.lock().selection = Some(s);
+    };
+    // The columns with a color other than the default, in a row
+    let colored = |u: &mut Ui, line: i32| -> Vec<(usize, Color, Color)> {
+        let t = u.app().pane().unwrap().session.term.lock();
+        let row = &t.grid()[Line(line)];
+        let plain = (Color::Named(NamedColor::Foreground), Color::Named(NamedColor::Background));
+        (0..30).map(|c| (c, row[Column(c)].fg, row[Column(c)].bg)).filter(|(_, f, b)| (*f, *b) != plain).collect()
+    };
+    let columns = |v: Vec<(usize, Color, Color)>| v.into_iter().map(|c| c.0).collect::<Vec<_>>();
+
+    // Nothing selected, nothing to do
+    u.press("ctrl+shift+1");
+    assert_eq!(colored(&mut u, 0), []);
+
+    select(&mut u, SelectionType::Simple, (0, 0), (0, 1));
+    u.press("ctrl+shift+1");
+    let new = (Color::Indexed(12), Color::Spec(Rgb { r: 16, g: 32, b: 48 }));
+    assert_eq!(colored(&mut u, 0), [(0, new.0, new.1), (1, new.0, new.1)]);
+    {
+        let p = u.app().pane().unwrap();
+        assert!(!p.has_selection());
+        let t = p.session.term.lock();
+        let bold = |c| t.grid()[Line(0)][Column(c)].flags.contains(Flags::BOLD);
+        assert!(!bold(0) && bold(2), "coloring replaces the style, and only where it is");
+    }
+
+    // The dot stands for itself, and case doesn't matter
+    select(&mut u, SelectionType::Simple, (0, 0), (0, 3));
+    u.press("ctrl+shift+2");
+    assert_eq!(columns(colored(&mut u, 0)), [0, 1, 2, 3, 9, 10, 11, 12]);
+    assert_eq!(columns(colored(&mut u, 1)), [5, 6, 7, 8]);
+
+    // Over more lines, and through wide characters
+    select(&mut u, SelectionType::Simple, (0, 17), (1, 3));
+    u.press("ctrl+shift+1");
+    assert!(columns(colored(&mut u, 0)).contains(&29));
+    assert_eq!(columns(colored(&mut u, 1)), [0, 1, 2, 3, 5, 6, 7, 8]);
+    select(&mut u, SelectionType::Block, (0, 5), (1, 6));
+    u.press("ctrl+shift+1");
+    assert_eq!(colored(&mut u, 0).iter().filter(|c| (4..9).contains(&c.0)).count(), 2);
+    assert!(u.text().starts_with("one. two ONE. onex\n日本 one.\n$"));
+    u.shot("colored-selection");
+}
+
+#[test]
 fn untrimmed_block_selection_keeps_its_width() {
     let mut u = start(json!({ "trimBlockSelection": false }));
     u.see("$");
