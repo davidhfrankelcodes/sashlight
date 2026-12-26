@@ -138,16 +138,10 @@ impl App {
         self.window_id = w.id;
         self.restored = true;
         if !self.tiling {
-            if let Some([x, y]) = w.position {
-                self.position = w.position;
-                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(x, y)));
-            }
-            if let Some([x, y]) = w.size.filter(|s| s.iter().all(|v| (100.0..20000.0).contains(v))) {
-                self.size = w.size;
-                self.reopen = Some((vec2(x, y), w.maximized, 8));
-            } else if w.maximized {
-                ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
-            }
+            let size = w.size.filter(|s| s.iter().all(|v| (100.0..20000.0).contains(v)));
+            (self.size, self.position) = (size, w.position);
+            let (size, position) = (size.map(|[x, y]| vec2(x, y)), w.position.map(|[x, y]| pos2(x, y)));
+            self.reopen = Some((Reopen { size, position, maximize: w.maximized }, 12));
         }
     }
 

@@ -79,6 +79,17 @@ fn main() -> ExitCode {
         return save_snippets(settings, &cli.actions);
     }
 
+    // File managers open a terminal in a folder by starting it there
+    if args.is_empty()
+        && adopted.is_none()
+        && restore.is_none()
+        && cli.actions.is_empty()
+        && settings.default_profile().starting_directory.as_deref().is_none_or(|d| d == "~")
+        && let Some(d) = cwd.filter(|d| d != "/" && *d != settings::expand("~"))
+    {
+        cli.actions.extend(Action::from_json(&serde_json::json!({ "action": "newTab", "startingDirectory": d })));
+    }
+
     if cli.quake {
         cli.window = Some(quake::NAME.into());
     }
@@ -120,11 +131,14 @@ fn main() -> ExitCode {
     }
 }
 
+fn on_x11(is_quake: bool) -> bool {
+    let set = |k| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    set("DISPLAY") && (!set("WAYLAND_DISPLAY") && !set("WAYLAND_SOCKET") || is_quake && quake::through_x11())
+}
+
 /// winit panics without this one, which not every X11 desktop comes with.
 fn missing_library(is_quake: bool) -> Option<String> {
-    let set = |k| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    let x11 = !set("WAYLAND_DISPLAY") && !set("WAYLAND_SOCKET") || is_quake && quake::through_x11();
-    (x11 && set("DISPLAY") && xkbcommon_dl::x11::xkbcommon_x11_option().is_none())
+    (on_x11(is_quake) && xkbcommon_dl::x11::xkbcommon_x11_option().is_none())
         .then(|| "The library libxkbcommon-x11 is missing. Install libxkbcommon-x11, or libxkbcommon-x11-0 on Debian and Ubuntu.".into())
 }
 
@@ -226,6 +240,14 @@ fn run(
         {
             eprintln!("sashlight: quake window: {e}");
         }
+    }
+    // On Wayland it comes from the desktop file
+    if on_x11(is_quake)
+        && let Some(i) = icon::draw_svg(include_bytes!("../assets/sashlight.svg"), 64)
+    {
+        let [width, height] = i.resolution().map(|n| n as u32);
+        let rgba = i.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+        viewport = viewport.with_icon(egui::IconData { rgba, width, height });
     }
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, persist_window: false, ..Default::default() };
     let bridge = Arc::new(input::Bridge::default());

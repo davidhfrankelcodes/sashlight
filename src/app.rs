@@ -47,6 +47,12 @@ pub const ICON_STEP: f32 = 24.0;
 
 const ACCENT: Color32 = Color32::from_rgb(0x4C, 0xA0, 0xE0);
 
+struct Reopen {
+    size: Option<egui::Vec2>,
+    position: Option<Pos2>,
+    maximize: bool,
+}
+
 pub struct Tab {
     pub id: u64,
     pub title: Option<String>,
@@ -159,7 +165,9 @@ pub struct App {
     /// This window is one that was open before.
     pub restored: bool,
     /// The size to open with again, whether to maximize after that, and how many more frames to try.
-    reopen: Option<(egui::Vec2, bool, u8)>,
+    /// What a restored window still has to get back, and for how many frames to ask.
+    reopen: Option<(Reopen, u8)>,
+    reopened_for: u8,
     position: Option<[f32; 2]>,
     /// Frames until the window is sure to be there. X11 ignores a level asked for before that.
     level_in: u8,
@@ -274,6 +282,7 @@ impl App {
             unsized_quake: !quake::on_hyprland(),
             restored: false,
             reopen: None,
+            reopened_for: 0,
             position: None,
             level_in: 3,
             lost_focus: None,
@@ -401,13 +410,23 @@ impl App {
 
     /// Give a new window the exact size for its columns and rows, now that the font is known.
     fn fit_grid(&mut self, ctx: &egui::Context, full: Rect) {
-        if let Some((size, maximize, tries)) = self.reopen.take() {
-            // Asking has no effect until the compositor has answered for the first time
-            if (full.size() - size).abs().max_elem() >= 1.0 && tries > 0 {
-                self.reopen = Some((size, maximize, tries - 1));
-                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        if let Some((mut r, tries)) = self.reopen.take() {
+            // Asking has no effect until the compositor has answered for the first time, and X11 window
+            // managers may put a window elsewhere when it appears
+            let at = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
+            r.size.take_if(|s| (full.size() - *s).abs().max_elem() < 1.0);
+            r.position.take_if(|p| self.reopened_for >= 4 && at.is_none_or(|at| (at - *p).abs().max_elem() < 2.0));
+            self.reopened_for += 1;
+            if (r.size.is_some() || r.position.is_some()) && tries > 0 {
+                if let Some(s) = r.size {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(s));
+                }
+                if let Some(p) = r.position {
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(p));
+                }
+                self.reopen = Some((r, tries - 1));
                 ctx.request_repaint();
-            } else if maximize {
+            } else if r.maximize {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
             }
             return;
@@ -1225,7 +1244,7 @@ fn ring(sound: Option<&Value>) {
 
 fn notify(title: &str, body: &str) {
     if !cfg!(test) {
-        run_detached("notify-send", &["--app-name=Sashlight", "--", title, body]);
+        run_detached("notify-send", &["--app-name=Sashlight", "--icon=sashlight", "--", title, body]);
     }
 }
 
