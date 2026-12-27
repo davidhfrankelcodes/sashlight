@@ -150,7 +150,11 @@ impl App {
                     ui.add_space(6.0);
                     ui.label("A terminal for Linux in the style of Windows Terminal. It is an independent project, not affiliated with Microsoft.");
                     ui.add_space(6.0);
-                    ui.weak(format!("Settings: {}", self.settings.path.display()));
+                    let path = self.settings.path.display().to_string();
+                    ui.weak(format!("Settings: {path}"));
+                    if ui.small_button("Copy path").clicked() {
+                        crate::clip::set(ctx, path, None);
+                    }
                     keep = !buttons(ui, "OK", "").0 && !enter;
                 }
                 Dialog::RenameWindow(name) => {

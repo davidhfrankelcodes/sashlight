@@ -1,7 +1,7 @@
 //! Drives the whole app without a window: real shells, real key events, real rendering.
 //! Set SASHLIGHT_SHOTS to a directory to save what each test ends up looking like.
 
-use crate::actions::{Action, Chord};
+use crate::actions::{Action, Chord, Mods};
 use crate::app::{App, Origin};
 use crate::input::{Bridge, KeyEv};
 use crate::settings::Settings;
@@ -2023,4 +2023,71 @@ fn a_broken_shader_is_reported_and_can_be_fixed() {
     u.run("toggleShaderEffects", json!({}));
     u.run("toggleShaderEffects", json!({}));
     assert!(u.h.query_by_label_contains("nope").is_none());
+}
+
+/// Text that was copied from anything but a terminal while doing something.
+fn copied(u: &mut Ui, f: impl FnOnce(&mut Ui)) -> Option<String> {
+    f(u);
+    let mut out = None;
+    for _ in 0..4 {
+        u.steps(1);
+        for c in &u.h.output().platform_output.commands {
+            if let egui::OutputCommand::CopyText(t) = c {
+                out = Some(t.clone());
+            }
+        }
+    }
+    out
+}
+
+fn push(u: &mut Ui, key: &str, mods: Mods) {
+    let mut e = KeyEv::press(Key::Character(key.into()), mods);
+    e.shared = !u.app().bridge.capture.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(e.shared, "the terminal still gets the keys");
+    u.app().bridge.push(e);
+}
+
+#[test]
+fn text_in_dialogs_can_be_copied() {
+    let mut u = start(json!({}));
+    u.run("openAbout", json!({}));
+    let path = u.app().settings.path.display().to_string();
+    let r = u.h.get_by_label_contains("Settings: ").rect();
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for e in [egui::Event::PointerMoved(r.left_top() + vec2(1.0, 3.0)), button(r.left_top() + vec2(1.0, 3.0), true)] {
+        u.h.event(e);
+        u.steps(1);
+    }
+    let end = r.right_bottom() - vec2(1.0, 3.0);
+    for e in [egui::Event::PointerMoved(r.center()), egui::Event::PointerMoved(end), button(end, false)] {
+        u.h.event(e);
+        u.steps(1);
+    }
+    let shift = Mods { ctrl: true, shift: true, ..Default::default() };
+    let got = copied(&mut u, |u| push(u, "C", shift)).expect("ctrl+shift+c copies");
+    assert!(got.starts_with("Settings") && got.len() > 20, "{got}");
+    let mut insert = KeyEv::press(Key::Named(NamedKey::Insert), Mods { ctrl: true, ..Default::default() });
+    insert.shared = true;
+    assert_eq!(copied(&mut u, |u| u.app().bridge.push(insert)), Some(got), "ctrl+insert does too");
+
+    u.click("Copy path");
+    assert_eq!(crate::clip::get(&u.h.ctx.clone()), Some(path));
+    u.shot("about");
+}
+
+#[test]
+fn text_fields_paste_with_the_keys_of_a_terminal() {
+    let mut u = start(json!({}));
+    let ctx = u.h.ctx.clone();
+    u.run("openWindowRenamer", json!({}));
+    crate::clip::set(&ctx, "some name".into(), None);
+    push(&mut u, "V", Mods { ctrl: true, shift: true, ..Default::default() });
+    u.steps(3);
+    assert!(u.h.query_all_by_value("some name").count() > 0);
+    // Once, even if egui has seen the same key
+    u.h.event(egui::Event::Paste("!".into()));
+    push(&mut u, "v", Mods { ctrl: true, ..Default::default() });
+    u.steps(3);
+    assert!(u.h.query_all_by_value("some name!").count() > 0);
 }
