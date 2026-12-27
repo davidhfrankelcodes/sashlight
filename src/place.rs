@@ -41,7 +41,7 @@ fn find(clients: &Value, monitors: &Value, pid: u32) -> Option<Place> {
     Some(Place { workspace: in_rules(name), monitor: m.and_then(|m| Monitor::deserialize(m).ok()) })
 }
 
-fn query(what: &str) -> Option<Value> {
+pub fn query(what: &str) -> Option<Value> {
     let o = Command::new("hyprctl").args([what, "-j"]).output().ok()?;
     serde_json::from_slice(&o.stdout).ok()
 }

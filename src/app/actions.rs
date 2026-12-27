@@ -167,6 +167,7 @@ impl App {
                 let (id, name) = self.server.as_ref().map_or((0, String::new()), |s| (s.id, s.name.clone()));
                 self.toast(format!("Window {id}{}", if name.is_empty() { String::new() } else { format!(": {name}") }));
             }
+            "globalSummon" => self.summon(a),
             "quakeMode" => self.quake_mode(ctx),
             "openAbout" => self.dialog = Some(Dialog::About),
             "toggleFullscreen" => {

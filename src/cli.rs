@@ -15,6 +15,12 @@ Options:
   -F, --fullscreen         Start fullscreen
   -f, --focus              Start in focus mode (no tabs)
       --quake              Show or hide the drop-down window (bind this to a key)
+      --summon             Bring the last used window to the front, or put it away if it is there
+                           already (bind this to a key). With -w, a window by its name
+      --desktop <which>    With --summon: any = go to where the window is, toCurrent (the default),
+                           onCurrent = only look for one here
+      --monitor <which>    With --summon: any = where the window is, toCurrent, toMouse (the default)
+      --no-toggle          With --summon: never put the window away
       --pos <x,y>          Window position (X11 only; Wayland doesn't allow it)
       --size <cols,rows>   Window size in cells
   -e, --execute <command>  Run a command in a window of its own, with everything that follows as its arguments
@@ -58,6 +64,7 @@ pub struct Cli {
     pub fullscreen: bool,
     pub focus: bool,
     pub quake: bool,
+    pub summon: Option<crate::summon::Summon>,
     pub pos: Option<String>,
     pub size: Option<(usize, usize)>,
     pub app_id: Option<String>,
@@ -225,6 +232,7 @@ pub fn parse(args: &[String], cwd: Option<&str>) -> Result<Parsed, String> {
             groups.last_mut().unwrap().push(a.replace("\\;", ";"));
         }
     }
+    let (mut summon, mut how) = (false, Map::new());
     for (gi, g) in groups.iter().enumerate() {
         let mut it = g.iter().map(String::as_str).peekable();
         if gi == 0 {
@@ -241,6 +249,9 @@ pub fn parse(args: &[String], cwd: Option<&str>) -> Result<Parsed, String> {
                     "-F" | "--fullscreen" => cli.fullscreen = true,
                     "-f" | "--focus" => cli.focus = true,
                     "--quake" => cli.quake = true,
+                    "--summon" => summon = true,
+                    "--desktop" | "--monitor" => drop(how.insert(a[2..].into(), json!(val(&mut it)?))),
+                    "--no-toggle" => drop(how.insert("toggleVisibility".into(), json!(false))),
                     "--pos" => cli.pos = Some(val(&mut it)?),
                     "--size" => {
                         let v = val(&mut it)?;
@@ -262,6 +273,16 @@ pub fn parse(args: &[String], cwd: Option<&str>) -> Result<Parsed, String> {
     }
     if cli.quake && cli.window.as_deref().is_some_and(|w| w != crate::quake::NAME) {
         return Err("--quake always uses its own window, so it can't be combined with -w".into());
+    }
+    if summon {
+        if cli.quake || !cli.actions.is_empty() {
+            return Err("--summon can't be combined with --quake or commands".into());
+        }
+        how.insert("name".into(), json!(cli.window.as_deref().unwrap_or("")));
+        cli.summon = Some(crate::summon::Summon::from_action(&Action::new("globalSummon", Value::Object(how)))?);
+    } else if let Some(k) = how.keys().next() {
+        let k = if k == "toggleVisibility" { "no-toggle" } else { k };
+        return Err(format!("--{k} only works with --summon"));
     }
     Ok(Parsed::Run(cli))
 }
@@ -466,6 +487,18 @@ mod tests {
         assert_eq!(go(&["nt", "ls", "-e", "x"]).actions[0].str("commandline"), Some("ls -e x"));
         for bad in [&["-e"][..], &["--app-id"], &["--hold", "-T"], &["--nope=1", "-e", "x"]] {
             assert!(parse(&words(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn summoning() {
+        use crate::summon::{Desktop, Monitor};
+        let s = run("--summon").summon.unwrap();
+        assert!(s.toggle && s.name.is_none());
+        let s = run("-w work --summon --desktop any --monitor toCurrent --no-toggle").summon.unwrap();
+        assert_eq!((s.name.as_deref(), s.desktop, s.monitor, s.toggle), (Some("work"), Desktop::Any, Monitor::ToCurrent, false));
+        for bad in ["--summon nt", "--summon --quake", "--desktop any", "--no-toggle nt", "--summon --monitor 2", "--summon --desktop"] {
+            assert!(parse(&bad.split(' ').map(String::from).collect::<Vec<_>>(), None).is_err(), "{bad}");
         }
     }
 

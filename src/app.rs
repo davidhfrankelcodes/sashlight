@@ -312,6 +312,8 @@ impl App {
         crate::appearance::watch(move || c.request_repaint());
         app.show_warnings();
         app.apply_tray();
+        #[cfg(target_os = "macos")]
+        app.apply_global_keys(ctx);
         match origin {
             Origin::Nothing => {}
             Origin::Tab(p) => {
@@ -827,6 +829,8 @@ impl App {
         let hid = self.settings.globals.minimize_to_notification_area;
         self.settings = new;
         self.apply_tray();
+        #[cfg(target_os = "macos")]
+        self.apply_global_keys(ctx);
         if hid && !self.settings.globals.minimize_to_notification_area {
             crate::tray::unhide();
         }

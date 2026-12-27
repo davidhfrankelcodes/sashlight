@@ -31,13 +31,14 @@ resvg = { version = "0.51.0", default-features = false, features = ["raster-imag
 xkbcommon-dl = { version = "0.4", features = ["x11"] }
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11rb = { version = "0.13", features = ["randr"] }
 ksni = { version = "0.4", default-features = false, features = ["tokio", "blocking"] }
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 tokio = { version = "1", default-features = false, features = ["rt", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString", "NSUserDefaults", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSArray", "NSDictionary", "NSGeometry", "NSString", "NSUserDefaults", "NSValue"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
