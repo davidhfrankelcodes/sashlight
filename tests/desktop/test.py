@@ -3,6 +3,8 @@
 import json
 import os
 import shutil
+import socket
+import struct
 import sys
 import time
 import traceback
@@ -52,6 +54,30 @@ def check(what, ok, *about):
     if not ok:
         failed.append(what)
         picture(f"failed-{len(failed)}")
+        if len(failed) == 1:
+            print("       X server:", x_server())
+            print(sh("ps -eLo pid,tid,ppid,stat,wchan:24,etimes,args --sort pid; cat /proc/net/unix | grep X11"))
+
+
+def x_server():
+    """How far a program gets with the X server: connected, let in, and served."""
+    said, began = [], time.monotonic()
+    try:
+        with open(os.environ["XAUTHORITY"], "rb") as f:
+            cookie = f.read()[-16:]
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(5)
+            s.connect(f"/tmp/.X11-unix/X{os.environ['DISPLAY'].split(':')[1].split('.')[0]}")
+            said.append("connected")
+            s.sendall(struct.pack("<BxHHHHxx", ord("l"), 11, 0, 18, 16) + b"MIT-MAGIC-COOKIE-1\0\0" + cookie)
+            head = s.recv(8, socket.MSG_WAITALL)
+            s.recv(4 * struct.unpack("<H", head[6:])[0], socket.MSG_WAITALL)
+            said.append("let in" if head[0] == 1 else "refused")
+            s.sendall(struct.pack("<BxH", 43, 1))  # GetInputFocus
+            said.append(f"served ({len(s.recv(32))} bytes)")
+    except Exception as e:
+        said.append(repr(e))
+    return f"{', '.join(said)} after {time.monotonic() - began:.1f} s"
 
 
 def quit_all(signal="TERM"):

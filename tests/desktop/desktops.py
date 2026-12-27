@@ -48,7 +48,8 @@ def until(f, seconds=10):
 
 def find_xwayland(authority):
     """Quake mode needs it, as Wayland doesn't let windows choose their place."""
-    sockets = until(lambda: glob.glob("/tmp/.X11-unix/X*"))
+    # GNOME has a second one for itself, which leaves other programs waiting
+    sockets = until(lambda: sorted(glob.glob("/tmp/.X11-unix/X*")))
     os.environ |= {"DISPLAY": ":" + sockets[0].rsplit("X", 1)[1], "XAUTHORITY": "".join(glob.glob(authority)[:1])}
     # Even a refusal shows that it is there. GNOME only starts it now
     with socket.socket(socket.AF_UNIX) as s:
