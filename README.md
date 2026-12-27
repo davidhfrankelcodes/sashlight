@@ -181,6 +181,23 @@ Hiding needs Hyprland with a Lua config. Tiling compositors don't show the minim
 set `windowButtons` to `always`. On other desktops windows are minimized as usual. In GNOME, clicking
 the icon opens its menu.
 
+## Pixel shaders
+
+A profile can have a shader that draws over everything in its panes. Those for Windows Terminal work
+as they are, such as [its samples](https://github.com/microsoft/terminal/tree/main/samples/PixelShaders):
+
+```json
+"experimental.pixelShaderPath": "~/shaders/Retro.hlsl",
+"experimental.pixelShaderImagePath": "~/shaders/image.png"
+```
+
+So do GLSL shaders with a `mainImage`, as on Shadertoy and in Ghostty. The text is `iChannel0`.
+
+As in Windows Terminal, a shader only sees what is behind the text as transparent if `opacity` is below
+100 or there is a background image. After changing a shader, toggle the visual effects from the command
+palette twice to load it again. Shaders that use the time are drawn all the time, which takes power.
+They need OpenGL 3.3.
+
 ## Extensions
 
 Programs can add profiles, color schemes and commands, and change profiles, with the same
@@ -248,7 +265,7 @@ aren't saved: when a window comes back with its text, there is empty space where
 
 ## Not the same as Windows Terminal
 
-Missing so far: `globalSummon` for windows other than the quake one, and custom pixel shaders.
+Missing so far: `globalSummon` for windows other than the quake one.
 
 Different on Linux: blur behind a translucent window comes from your compositor;
 Wayland doesn't let a window place itself or, outside of the compositor's own menus, stay on top; each window is its own process.

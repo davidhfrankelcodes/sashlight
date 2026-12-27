@@ -65,7 +65,9 @@
             "showMarksOnScrollbar": false,
             "autoMarkPrompts": true,
             "experimental.rightClickContextMenu": false,
-            "experimental.retroTerminalEffect": false
+            "experimental.retroTerminalEffect": false,
+            "experimental.pixelShaderPath": "",
+            "experimental.pixelShaderImagePath": ""
         },
         "list": []
     },

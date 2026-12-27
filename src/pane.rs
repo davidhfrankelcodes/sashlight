@@ -4,6 +4,7 @@ use crate::clip;
 use crate::input::{self, KeyEv};
 use crate::session::{self, Fds, GridSize, Mark, Outcome, Saved, Session, Term, TermEvent, is_private_uri};
 use crate::settings::{Profile, ScrollbarState, Settings, Stretch, expand};
+use crate::shader::Shader;
 use crate::text::{Draw, Engine, Look};
 use crate::tree::PaneId;
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -15,6 +16,7 @@ use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::vte::ansi;
 use eframe::egui::{self, Color32, CursorIcon, Event, Modifiers, PointerButton, Pos2, Rect, Sense, Ui, pos2, vec2};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use winit::keyboard::{Key, NamedKey};
@@ -41,6 +43,8 @@ pub enum PaneEvent {
     Focus,
     Paste(String),
     Zoom(f32),
+    /// A setting turned out not to work.
+    Problem(String),
 }
 
 pub struct Pane {
@@ -73,6 +77,8 @@ pub struct Pane {
     typed: Instant,
     pub rect: Rect,
     pub menu_at: Option<Pos2>,
+    /// By the paths of the file and the image.
+    shaders: Vec<(String, String, Arc<Shader>)>,
 }
 
 /// The parts of a pane that move with it to another window.
@@ -165,8 +171,9 @@ impl Pane {
             typed: now,
             rect: Rect::NOTHING,
             menu_at: None,
+            shaders: vec![],
         };
-        p.effects = p.profile.retro_terminal_effect;
+        p.effects = p.profile.has_effects();
         p
     }
 
@@ -184,9 +191,11 @@ impl Pane {
     }
 
     pub fn set_profile(&mut self, p: Profile, s: &Settings) {
-        if p.retro_terminal_effect != self.profile.retro_terminal_effect {
-            self.effects = p.retro_terminal_effect;
+        if p.has_effects() != self.profile.has_effects() || p.pixel_shader_path != self.profile.pixel_shader_path {
+            self.effects = p.has_effects();
         }
+        // The file may have changed too
+        self.shaders.clear();
         self.profile = p;
         self.session.apply_config(&self.profile, &s.globals.word_delimiters);
         self.look = None;
@@ -633,6 +642,15 @@ impl Pane {
             paint_image(&painter, rect, img, shown, env.images);
         }
 
+        let shader = self.shader(shown);
+        if let Some(s) = &shader {
+            s.begin(&painter, rect);
+            if opacity >= 1.0 && shown.background_image.as_deref().is_none_or(str::is_empty) {
+                // Only something translucent is seen as such by shaders, like in Windows Terminal
+                painter.rect_filled(rect, 0.0, bg);
+            }
+        }
+
         let response = ui.interact(rect, ui.scope_id().with(("pane", self.id)), Sense::click_and_drag());
         if env.interactive {
             self.mouse(&ctx, &response, rect, origin, cell, env.settings, &mut out);
@@ -673,9 +691,15 @@ impl Pane {
         env.engine.paint_term(&painter, origin, face, &self.session.term.lock(), &look, &draw);
         self.look = Some(look);
 
-        if self.effects {
+        if let Some(s) = &shader {
+            s.end(&painter, rect, bg.gamma_multiply(opacity));
+            if s.animated {
+                ctx.request_repaint();
+            }
+        } else if self.effects && shown.pixel_shader_path.is_empty() {
             retro(&painter, rect, ppp);
         }
+        out.extend(self.shaders.iter().filter_map(|s| s.2.take_error()).map(PaneEvent::Problem));
         if let Some(t) = self.bell {
             let a = 1.0 - t.elapsed().as_secs_f32() / 0.2;
             if a > 0.0 && self.profile.bell("window") {
@@ -695,6 +719,23 @@ impl Pane {
         }
         self.search_box(ui, rect);
         out
+    }
+
+    /// The shader to use now. There may be another one for when the pane isn't focused.
+    fn shader(&mut self, p: &Profile) -> Option<Arc<Shader>> {
+        let (path, image) = (&p.pixel_shader_path, &p.pixel_shader_image_path);
+        if !self.effects || path.is_empty() {
+            // Turning them on again reads the file again
+            if !self.effects {
+                self.shaders.clear();
+            }
+            return None;
+        }
+        let i = self.shaders.iter().position(|s| (&s.0, &s.1) == (path, image)).unwrap_or_else(|| {
+            self.shaders.push((path.clone(), image.clone(), Shader::load(path, image)));
+            self.shaders.len() - 1
+        });
+        Some(self.shaders[i].2.clone()).filter(|s| s.works())
     }
 
     #[allow(clippy::too_many_arguments)]
