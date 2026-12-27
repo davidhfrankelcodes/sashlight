@@ -10,6 +10,7 @@ use eframe::egui;
 use eframe::{EframeWinitApplication, UserEvent};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::sel;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSUserDefaults, ns_string};
 use serde_json::{Value, json};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -71,11 +72,21 @@ pub fn open(r: Request) {
     REQUESTS.with_borrow_mut(|q| q.push(r));
 }
 
-thread_local!(static SUMMONS: RefCell<Vec<Summon>> = const { RefCell::new(vec![]) });
+enum Ask {
+    Summon(Summon),
+    /// The window with this key.
+    PutAway(u32),
+}
+thread_local!(static ASKS: RefCell<Vec<Ask>> = const { RefCell::new(vec![]) });
 
 /// Bring a window to the front soon, or put it away. Also only from that thread.
 pub fn summon(s: Summon) {
-    SUMMONS.with_borrow_mut(|q| q.push(s));
+    ASKS.with_borrow_mut(|q| q.push(Ask::Summon(s)));
+}
+
+/// Hide the quake window, which `key` belongs to.
+pub fn put_away(key: u32) {
+    ASKS.with_borrow_mut(|q| q.push(Ask::PutAway(key)));
 }
 
 fn ns_app() -> Retained<AnyObject> {
@@ -97,24 +108,34 @@ fn has(r: NSRect, p: NSPoint) -> bool {
     p.x >= r.origin.x && p.x < r.origin.x + r.size.width && p.y >= r.origin.y && p.y < r.origin.y + r.size.height
 }
 
+fn screens() -> Retained<NSArray<AnyObject>> {
+    // Safe: that is what the method returns
+    unsafe { objc2::msg_send![objc2::class!(NSScreen), screens] }
+}
+
+/// The screen with the middle of a window.
+fn screen_of(w: NSRect) -> Option<Retained<AnyObject>> {
+    let middle = NSPoint::new(w.origin.x + w.size.width / 2.0, w.origin.y + w.size.height / 2.0);
+    // Safe: that is what the method returns
+    screens().iter().find(|s| has(unsafe { objc2::msg_send![&**s, frame] }, middle))
+}
+
 /// Put a window on the screen that is asked for.
 fn change_screen(w: &AnyObject, m: Monitor) {
     use objc2::{class, msg_send};
     // Safe: these are the types of those methods, and this is the main thread
     unsafe {
-        let screens: Retained<NSArray<AnyObject>> = msg_send![class!(NSScreen), screens];
         let to: Option<Retained<AnyObject>> = match m {
             Monitor::Any => None,
             // The one with the window that has the keyboard
             Monitor::ToCurrent => msg_send![class!(NSScreen), mainScreen],
             Monitor::ToMouse => {
                 let p: NSPoint = msg_send![class!(NSEvent), mouseLocation];
-                screens.iter().find(|s| has(msg_send![&**s, frame], p))
+                screens().iter().find(|s| has(msg_send![&**s, frame], p))
             }
         };
         let frame: NSRect = msg_send![w, frame];
-        let middle = NSPoint::new(frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
-        let from = screens.iter().find(|s| has(msg_send![&**s, frame], middle));
+        let from = screen_of(frame);
         let Some(to) = to.filter(|t| from.as_ref().is_none_or(|f| !std::ptr::eq(&**f, &**t))) else { return };
         let room: NSRect = msg_send![&*to, visibleFrame];
         let old: NSRect = from.map_or(room, |f| msg_send![&*f, visibleFrame]);
@@ -122,44 +143,170 @@ fn change_screen(w: &AnyObject, m: Monitor) {
     }
 }
 
-/// Bring a window to the front. If `s` says so and it is there already, put it away. `others` tells
-/// whether more windows can be seen.
-fn come_or_go(w: &AnyObject, s: &Summon, others: bool) {
-    use objc2::msg_send;
+/// Tell a window to do something, on behalf of nobody in particular.
+fn tell(w: &AnyObject, what: objc2::runtime::Sel) {
+    use objc2::runtime::MessageReceiver;
+    // Safe: this is the main thread, and only called with methods that take a sender and return nothing
+    unsafe { w.send_message(what, (std::ptr::null::<AnyObject>(),)) }
+}
+
+fn is(w: &AnyObject, what: objc2::runtime::Sel) -> bool {
+    use objc2::runtime::{Bool, MessageReceiver};
+    // Safe: only called with methods that take nothing and return a boolean
+    let yes: Bool = unsafe { w.send_message(what, ()) };
+    yes.as_bool()
+}
+
+thread_local! {
+    /// The app that was in front before one of our windows was summoned.
+    static BEFORE: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+fn app_in_front() -> Option<Retained<AnyObject>> {
+    use objc2::{class, msg_send};
+    // Safe: these are the types of those methods
+    unsafe {
+        let space: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let app: Option<Retained<AnyObject>> = msg_send![&*space, frontmostApplication];
+        app.filter(|a| {
+            let pid: i32 = msg_send![&**a, processIdentifier];
+            pid != std::process::id() as i32
+        })
+    }
+}
+
+/// Take a window off the screen, and give the keyboard back to who had it. `others` tells whether
+/// more of our windows can be seen.
+fn go(w: &AnyObject, is_quake: bool, others: bool) {
+    let app = ns_app();
+    let had_keyboard = is(&app, sel!(isActive)) && is(w, sel!(isKeyWindow));
+    if had_keyboard && !others {
+        // It comes back with a click on the icon in the Dock
+        return tell(&app, sel!(hide:));
+    }
+    tell(w, if is_quake { sel!(orderOut:) } else { sel!(miniaturize:) });
+    if had_keyboard && let Some(b) = BEFORE.take() {
+        // Safe: these are the types of those methods. The first is new in macOS 14
+        unsafe {
+            if objc2::msg_send![&*app, respondsToSelector: sel!(yieldActivationToApplication:)] {
+                let _: () = objc2::msg_send![&*app, yieldActivationToApplication: &*b];
+            }
+            let _: bool = objc2::msg_send![&*b, activateWithOptions: 0usize];
+        }
+    }
+}
+
+thread_local! {
+    /// The address of the quake window.
+    static QUAKE: Cell<*const AnyObject> = const { Cell::new(std::ptr::null()) };
+}
+
+/// macOS keeps the title bars of windows below the menu bar, even if they are only to slide in from there.
+/// We place the quake window ourselves, so let that go anywhere.
+fn unbind(w: &AnyObject) {
+    use objc2::ffi::class_addMethod;
+    use objc2::runtime::{AnyClass, Imp, Sel};
+    type Limit = extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect;
+    extern "C-unwind" fn limit(w: &AnyObject, _: Sel, frame: NSRect, screen: *mut AnyObject) -> NSRect {
+        if std::ptr::eq(w, QUAKE.get()) {
+            return frame;
+        }
+        // Safe: what would have happened without this method, which is only there for windows
+        unsafe { objc2::msg_send![super(w, objc2::class!(NSWindow)), constrainFrameRect: frame, toScreen: screen] }
+    }
+    QUAKE.set(w);
+    // It slides, so macOS shouldn't also make it grow
+    const NO_ANIMATION: isize = 2;
+    // Safe: that is the type of the method
+    let () = unsafe { objc2::msg_send![w, setAnimationBehavior: NO_ANIMATION] };
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let own = sel!(constrainFrameRect:toScreen:);
+        // Safe: winit's class for windows doesn't have it, and gets it with the types of the method it stands in for
+        unsafe {
+            if let Some(m) = objc2::class!(NSWindow).instance_method(own) {
+                let class: *const AnyClass = w.class();
+                let types = objc2::ffi::method_getTypeEncoding(m);
+                class_addMethod(class.cast_mut(), own, std::mem::transmute::<Limit, Imp>(limit), types);
+            }
+        }
+    });
+}
+
+/// Bring a window to the front. The quake window goes to the top of the screen.
+fn come(w: &AnyObject, s: &Summon, is_quake: bool) {
+    use objc2::{class, msg_send};
     const MOVES_TO_ACTIVE_SPACE: usize = 1 << 1;
     const FULL_SCREEN: usize = 1 << 14;
     let app = ns_app();
-    let nobody = std::ptr::null::<AnyObject>();
     // Safe: these are the types of those methods, and this is the main thread
     unsafe {
-        let (active, key): (bool, bool) = (msg_send![&*app, isActive], msg_send![w, isKeyWindow]);
-        if s.toggle && active && key {
-            if others {
-                let _: () = msg_send![w, miniaturize: nobody];
-            } else {
-                // The app that was in use before gets the keyboard back
-                let _: () = msg_send![&*app, hide: nobody];
-            }
-            return;
+        if !is(&app, sel!(isActive)) || app_in_front().is_some() {
+            BEFORE.set(app_in_front());
+        } else if !is(w, sel!(isKeyWindow)) {
+            BEFORE.set(None);
         }
+        let hidden = is(&app, sel!(isHidden)) || !is(w, sel!(isVisible));
         let style: usize = msg_send![w, styleMask];
-        let fetch = s.desktop != Desktop::Any && style & FULL_SCREEN == 0;
+        let movable = style & FULL_SCREEN == 0;
+        let fetch = s.desktop != Desktop::Any && movable && !is_quake;
+        if is_quake && movable && !is(w, sel!(isKeyWindow)) {
+            // This makes it forget its desktop, so that it opens on the one its screen shows.
+            // Fetching it would take it to the screen with the keyboard first
+            tell(w, sel!(orderOut:));
+        }
         let behavior: usize = msg_send![w, collectionBehavior];
         if fetch {
             let _: () = msg_send![w, setCollectionBehavior: behavior | MOVES_TO_ACTIVE_SPACE];
         }
-        tray::unhide();
-        if msg_send![w, isMiniaturized] {
-            let _: () = msg_send![w, deminiaturize: nobody];
-        }
-        if style & FULL_SCREEN == 0 {
+        if movable {
             change_screen(w, s.monitor);
         }
+        if movable && is_quake {
+            snap(w, false);
+        }
+        let to: NSRect = msg_send![w, frame];
+        let slides = s.slide > 0 && hidden && movable;
+        if slides {
+            let _: () = msg_send![w, setFrameOrigin: NSPoint::new(to.origin.x, to.origin.y + to.size.height)];
+        }
+        tray::unhide();
+        if is(w, sel!(isMiniaturized)) {
+            tell(w, sel!(deminiaturize:));
+        }
         let _: () = msg_send![&*app, activateIgnoringOtherApps: true];
-        let _: () = msg_send![w, makeKeyAndOrderFront: nobody];
+        tell(w, sel!(makeKeyAndOrderFront:));
+        if slides {
+            let _: () = msg_send![class!(NSAnimationContext), beginGrouping];
+            let c: Retained<AnyObject> = msg_send![class!(NSAnimationContext), currentContext];
+            let _: () = msg_send![&*c, setDuration: f64::from(s.slide) / 1000.0];
+            let moving: Retained<AnyObject> = msg_send![w, animator];
+            let _: () = msg_send![&*moving, setFrame: to, display: true];
+            let _: () = msg_send![class!(NSAnimationContext), endGrouping];
+        }
         if fetch {
             let _: () = msg_send![w, setCollectionBehavior: behavior];
         }
+    }
+}
+
+/// The top of a screen, as wide as that is. Unless the window is `new`, it keeps the height someone gave it.
+fn top_of(room: NSRect, height: Option<f64>) -> NSRect {
+    let h = height.unwrap_or((room.size.height / 2.0).round()).min(room.size.height);
+    let mut r = room;
+    r.origin.y += room.size.height - h;
+    r.size.height = h;
+    r
+}
+
+fn snap(w: &AnyObject, new: bool) {
+    // Safe: these are the types of those methods, and this is the main thread
+    unsafe {
+        let frame: NSRect = objc2::msg_send![w, frame];
+        let screen: Option<Retained<AnyObject>> = screen_of(frame).or_else(|| objc2::msg_send![objc2::class!(NSScreen), mainScreen]);
+        let Some(screen) = screen else { return };
+        let to = top_of(objc2::msg_send![&*screen, visibleFrame], (!new).then_some(frame.size.height));
+        let _: () = objc2::msg_send![w, setFrame: to, display: true];
     }
 }
 
@@ -320,8 +467,15 @@ impl Host {
         loop {
             // One that is asked anything after this would end the whole event loop
             self.windows.retain(|w| !w.ended.get());
-            for s in SUMMONS.take() {
-                self.summon(&s);
+            for a in ASKS.take() {
+                match a {
+                    Ask::Summon(s) => self.summon(&s),
+                    Ask::PutAway(k) => {
+                        if let Some(w) = self.windows.iter().find(|w| w.key.get() == Some(k)).and_then(Window::ns) {
+                            go(w, true, self.others(w));
+                        }
+                    }
+                }
             }
             let asked = REQUESTS.take();
             if asked.is_empty() {
@@ -342,18 +496,35 @@ impl Host {
         el.set_control_flow(next.min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
+    /// Whether more windows can be seen than this one.
+    fn others(&self, w: &AnyObject) -> bool {
+        self.windows.iter().filter_map(Window::ns).any(|o| !std::ptr::eq(o, w) && is(o, sel!(isVisible)))
+    }
+
+    /// When the whole app was hidden for the quake window, that shouldn't come back along with another one.
+    fn keep_quake_away(&self, all: &[ipc::Window], unless: Option<&AnyObject>) {
+        if is(&ns_app(), sel!(isHidden)) {
+            let quake = all.iter().filter(|w| w.is_quake()).filter_map(|w| self.ns(w));
+            quake.filter(|q| unless.is_none_or(|u| !std::ptr::eq(*q, u))).for_each(|q| tell(q, sel!(orderOut:)));
+        }
+    }
+
+    fn ns(&self, w: &ipc::Window) -> Option<&AnyObject> {
+        self.windows.iter().find(|m| m.key.get() == w.key()).and_then(Window::ns)
+    }
+
     fn summon(&self, s: &Summon) {
-        let mine = |w: &ipc::Window| self.windows.iter().find(|m| m.key.get() == w.key()).and_then(Window::ns);
         let mut all = ipc::windows();
-        all.retain(|w| mine(w).is_some());
-        // Safe: these are the types of those methods, and this is the main thread
-        let minimized = |w: &AnyObject| unsafe { objc2::msg_send![w, isMiniaturized] };
-        let here = |w: &ipc::Window| mine(w).is_some_and(|n| unsafe { objc2::msg_send![n, isOnActiveSpace] } || minimized(n));
-        if let Some(w) = s.choose(&all, here).and_then(mine) {
-            let others = self.windows.iter().filter_map(Window::ns).any(|o| !std::ptr::eq(o, w) && !minimized(o));
-            come_or_go(w, s, others);
-        } else if s.name.as_deref() == Some(crate::quake::NAME) {
-            eprintln!("sashlight: quake mode isn't available on macOS yet");
+        all.retain(|w| self.ns(w).is_some());
+        let here = |w: &ipc::Window| self.ns(w).is_some_and(|n| is(n, sel!(isOnActiveSpace)) || is(n, sel!(isMiniaturized)));
+        if let Some(found) = s.choose(&all, here)
+            && let Some(w) = self.ns(found)
+        {
+            if s.toggle && is(&ns_app(), sel!(isActive)) && is(w, sel!(isKeyWindow)) {
+                return go(w, found.is_quake(), self.others(w));
+            }
+            self.keep_quake_away(&all, Some(w));
+            come(w, s, found.is_quake());
         } else {
             // One that was asked for by number isn't called that
             let name = s.name.clone().filter(|n| n.parse::<i64>().is_err()).unwrap_or_default();
@@ -362,7 +533,9 @@ impl Host {
     }
 
     fn open(&mut self, el: &ActiveEventLoop, r: Request) {
-        if r.from_outside {
+        let is_quake = r.name == crate::quake::NAME;
+        if r.from_outside && !is_quake {
+            self.keep_quake_away(&ipc::windows(), None);
             tray::unhide();
         }
         let Some(mut w) = self.supply.pop() else {
@@ -377,7 +550,17 @@ impl Host {
         }
         w.contents.set(Some((viewport, create)));
         w.run(el, |w| w.resumed(el));
+        if let Some(n) = w.ns().filter(|_| is_quake) {
+            // It isn't where it should be yet, so have it come again from there
+            tell(n, sel!(orderOut:));
+            unbind(n);
+            let s = Summon { toggle: false, ..Summon::quake() };
+            change_screen(n, s.monitor);
+            snap(n, true);
+            summon(s);
+        }
         if r.from_outside
+            && !is_quake
             && let Some(c) = &*w.app.bridge.ctx.lock().unwrap()
         {
             c.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -699,6 +882,9 @@ mod tests {
         assert_eq!(carried(r(100.0, 0.0, 800.0, 600.0), big, small), NSPoint::new(2020.0, 100.0));
         // Too large: the top stays in reach
         assert_eq!(carried(r(100.0, 30.0, 1700.0, 1000.0), big, small), NSPoint::new(1920.0, -180.0));
+        assert_eq!(top_of(small, None), r(1920.0, 460.0, 1280.0, 360.0));
+        assert_eq!(top_of(small, Some(200.0)), r(1920.0, 620.0, 1280.0, 200.0));
+        assert_eq!(top_of(small, Some(900.0)), small);
         assert!(has(big, NSPoint::new(0.0, 0.0)) && !has(big, NSPoint::new(1920.0, 5.0)));
     }
 }

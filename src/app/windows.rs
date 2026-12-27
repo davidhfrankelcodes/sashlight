@@ -170,6 +170,9 @@ impl App {
                 }
             }
             ipc::Message::Token(t) => self.token = Some(t),
+            #[cfg(target_os = "macos")]
+            ipc::Message::Show => self.come_forward(ctx),
+            #[cfg(target_os = "linux")]
             ipc::Message::Show => {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 self.take_focus(ctx);
@@ -243,6 +246,7 @@ impl App {
     }
 
     /// Come to the front. If `toggle` is set and this window is there already, get out of the way.
+    #[cfg(target_os = "linux")]
     fn come_or_go(&mut self, ctx: &egui::Context, toggle: bool) {
         // The shortcut that got us here may have taken the focus
         let just_lost = self.lost_focus.is_some_and(|t| t.elapsed() < GRAB_TIME);
@@ -291,9 +295,16 @@ impl App {
         if cfg!(test) {
             return;
         }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = ctx;
+            crate::mac::summon(crate::summon::Summon::quake());
+        }
+        #[cfg(target_os = "linux")]
         if self.is_quake() && !quake::on_hyprland() {
             return self.come_or_go(ctx, true);
         }
+        #[cfg(target_os = "linux")]
         match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--quake").spawn()) {
             Ok(mut child) => {
                 std::thread::spawn(move || child.wait());
@@ -320,6 +331,7 @@ impl App {
                 desktop: Desktop::Any,
                 monitor: Monitor::Any,
                 toggle: false,
+                slide: 0,
             });
         }
         crate::tray::unhide();
@@ -338,6 +350,10 @@ impl App {
     }
 
     pub(super) fn minimize(&self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        if let Some(k) = self.key().filter(|_| self.is_quake()) {
+            return crate::mac::put_away(k);
+        }
         if !(self.settings.globals.minimize_to_notification_area && crate::tray::hide()) {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
