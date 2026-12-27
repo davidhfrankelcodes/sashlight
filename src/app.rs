@@ -313,7 +313,10 @@ impl App {
         app.show_warnings();
         app.apply_tray();
         #[cfg(target_os = "macos")]
-        app.apply_global_keys(ctx);
+        {
+            app.apply_global_keys(ctx);
+            app.apply_option_key();
+        }
         match origin {
             Origin::Nothing => {}
             Origin::Tab(p) => {
@@ -830,7 +833,10 @@ impl App {
         self.settings = new;
         self.apply_tray();
         #[cfg(target_os = "macos")]
-        self.apply_global_keys(ctx);
+        {
+            self.apply_global_keys(ctx);
+            self.apply_option_key();
+        }
         if hid && !self.settings.globals.minimize_to_notification_area {
             #[cfg(target_os = "macos")]
             crate::tray::all_back();
@@ -851,6 +857,11 @@ impl App {
         self.settings_ui.settings_reloaded(&self.settings);
     }
 
+    #[cfg(target_os = "macos")]
+    fn apply_option_key(&self) {
+        *self.bridge.option_as_alt.lock().unwrap() = self.settings.globals.mac_option_as_alt;
+    }
+
     fn keys(&mut self, ctx: &egui::Context) {
         if self.tab().is_none_or(|t| t.root.is_some()) {
             self.settings_ui.stop_recording();
@@ -868,7 +879,7 @@ impl App {
             // Keys egui also saw only trigger shortcuts, and never ones a text field needs
             if k.shared {
                 let editing = self.palette.is_some() || ctx.egui_wants_keyboard_input();
-                let text_key = !(k.mods.ctrl || k.mods.alt)
+                let text_key = !(k.mods.ctrl || k.mods.alt && !k.typed_by_alt)
                     || (k.mods.ctrl
                         && ["a", "c", "v", "x", "z", "left", "right", "home", "end", "backspace", "insert"]
                             .iter()

@@ -149,6 +149,11 @@ The usual shortcuts work next to the ones from
 Windows Terminal, such as Cmd+C, Cmd+V, Cmd+T, Cmd+W and Cmd+comma. In `settings.json`, write Cmd
 as `win` or `cmd`.
 
+The left Option key works as Alt, for shortcuts such as Alt+B in a shell, and the right one types
+characters such as € or ñ, like AltGr elsewhere. If your keyboard layout needs Option for symbols such as
+@ or [, both type characters. To choose yourself, set `macOptionAsAlt` to `left`, `right`, `both` or
+`none`. Key bindings with Alt work with either key.
+
 ## Summoning a window
 
 `sashlight --summon` brings the window you used last to the front, on the workspace and monitor

@@ -2,7 +2,7 @@
 
 use crate::cli::{self, Cli};
 use crate::input::{Bridge, Wrapper};
-use crate::settings::Settings;
+use crate::settings::{OptionAsAlt, Settings};
 use crate::summon::{Desktop, Monitor, Summon};
 use crate::transfer::Package;
 use crate::{Action, Adopted, app::App, ipc};
@@ -15,7 +15,7 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSUserD
 use serde_json::{Value, json};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
@@ -386,6 +386,7 @@ struct Window {
     key: Rc<Cell<Option<u32>>>,
     ended: Rc<Cell<bool>>,
     gl: Rc<OnceCell<Retained<AnyObject>>>,
+    winit: Rc<OnceCell<Weak<winit::window::Window>>>,
     /// When it wants to be woken.
     flow: ControlFlow,
 }
@@ -399,6 +400,7 @@ impl Window {
         let create: Rc<Cell<Option<crate::Create>>> = Default::default();
         let (id, ended): (Rc<Cell<_>>, Rc<Cell<_>>) = Default::default();
         let gl: Rc<OnceCell<_>> = Default::default();
+        let winit: Rc<OnceCell<_>> = Default::default();
         let key: Rc<Cell<Option<u32>>> = Default::default();
         let mut options = crate::options(egui::ViewportBuilder::default().with_icon(icon.clone()));
         options.window_builder = Some(Box::new({
@@ -410,9 +412,12 @@ impl Window {
             }
         }));
         let creator = {
-            let (bridge, id, ended, gl, key) = (bridge.clone(), id.clone(), ended.clone(), gl.clone(), key.clone());
+            let (bridge, id, ended, gl, key, winit) = (bridge.clone(), id.clone(), ended.clone(), gl.clone(), key.clone(), winit.clone());
             move |cc: &eframe::CreationContext<'_>| {
                 id.set(window_id(cc));
+                if let Some(w) = cc.winit_window() {
+                    let _ = winit.set(Arc::downgrade(w));
+                }
                 if let Some(c) = current_gl() {
                     let _ = gl.set(c);
                 }
@@ -422,7 +427,8 @@ impl Window {
             }
         };
         let inner = eframe::create_native("sashlight", options, Box::new(creator), event_loop);
-        Window { app: Wrapper { inner, bridge, mods: Default::default() }, contents, id, key, ended, gl, flow: ControlFlow::Wait }
+        let app = Wrapper { inner, bridge, mods: Default::default(), alt_types: false };
+        Window { app, contents, id, key, ended, gl, winit, flow: ControlFlow::Wait }
     }
 
     /// The `NSWindow`.
@@ -441,6 +447,36 @@ impl Window {
         let there: bool = unsafe { objc2::msg_send![w, isMiniaturized] };
         if !there {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+    }
+
+    /// Say which Option keys are Alt, now that one may be held and before the key that goes with it.
+    fn set_option_key(&mut self, m: &winit::event::Modifiers) {
+        use winit::keyboard::ModifiersKeyState::Pressed;
+        use winit::platform::macos::{OptionAsAlt as Keys, WindowExtMacOS};
+        if !m.state().alt_key() {
+            self.app.alt_types = false;
+            return;
+        }
+        let b = &self.app.bridge;
+        // Text fields aren't terminals, and work as in other apps
+        let in_terminal = b.capture.load(std::sync::atomic::Ordering::Relaxed);
+        let alt = match *b.option_as_alt.lock().unwrap() {
+            _ if !in_terminal => Keys::None,
+            OptionAsAlt::Auto if layout::needs_option() => Keys::None,
+            OptionAsAlt::Auto | OptionAsAlt::Left => Keys::OnlyLeft,
+            OptionAsAlt::Right => Keys::OnlyRight,
+            OptionAsAlt::Both => Keys::Both,
+            OptionAsAlt::None => Keys::None,
+        };
+        self.app.alt_types = match alt {
+            Keys::OnlyLeft => m.lalt_state() != Pressed,
+            Keys::OnlyRight => m.ralt_state() != Pressed,
+            Keys::Both => false,
+            Keys::None => true,
+        };
+        if let Some(w) = self.winit.get().and_then(Weak::upgrade) {
+            w.set_option_as_alt(alt);
         }
     }
 
@@ -634,6 +670,9 @@ impl ApplicationHandler<UserEvent> for Host {
             use WindowEvent::{Focused, KeyboardInput, MouseInput, Occluded};
             if matches!(e, Occluded(false) | Focused(true) | KeyboardInput { .. } | MouseInput { .. }) {
                 w.notice_restored();
+            }
+            if let WindowEvent::ModifiersChanged(m) = &e {
+                w.set_option_key(m);
             }
             w.run(el, |w| w.window_event(el, id, e));
         }
@@ -889,6 +928,91 @@ pub mod tray {
             assert_eq!(i.dimensions(), (36, 36));
             let seen = i.pixels().filter(|p| p.0[3] > 128).count();
             assert!((200..900).contains(&seen), "{seen}");
+        }
+    }
+}
+
+/// The keyboard layout that is chosen in macOS.
+mod layout {
+    use std::ffi::c_void;
+
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        static kTISPropertyUnicodeKeyLayoutData: *const c_void;
+        fn TISCopyCurrentKeyboardLayoutInputSource() -> *const c_void;
+        fn TISGetInputSourceProperty(source: *const c_void, name: *const c_void) -> *const c_void;
+        fn CFDataGetBytePtr(data: *const c_void) -> *const c_void;
+        fn CFRelease(what: *const c_void);
+        fn LMGetKbdType() -> u8;
+        fn UCKeyTranslate(
+            layout: *const c_void,
+            key: u16,
+            action: u16,
+            mods: u32,
+            keyboard: u32,
+            options: u32,
+            dead: *mut u32,
+            room: usize,
+            len: *mut usize,
+            out: *mut u16,
+        ) -> i32;
+    }
+
+    /// Whether a symbol like @ or [ can only be typed with Option, as on German keyboards.
+    pub fn needs_option() -> bool {
+        const SHIFT: u32 = 2;
+        const NO_DEAD_KEYS: u32 = 1;
+        let mut typed = vec![];
+        // Safe: these are the types in Apple's headers, and this is the main thread. The layout is only
+        // used while we hold on to its source
+        unsafe {
+            let source = TISCopyCurrentKeyboardLayoutInputSource();
+            if source.is_null() {
+                return false;
+            }
+            let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+            if !data.is_null() {
+                let layout = CFDataGetBytePtr(data);
+                // All keys with characters, other than those on the number pad
+                for (key, mods) in (0..=50).flat_map(|k| [(k, 0), (k, SHIFT)]) {
+                    let (mut dead, mut len, mut out) = (0, 0, [0u16; 8]);
+                    let r = UCKeyTranslate(
+                        layout,
+                        key,
+                        0,
+                        mods,
+                        LMGetKbdType().into(),
+                        NO_DEAD_KEYS,
+                        &mut dead,
+                        out.len(),
+                        &mut len,
+                        out.as_mut_ptr(),
+                    );
+                    if r == 0 && len == 1 {
+                        typed.push(out[0]);
+                    }
+                }
+            }
+            CFRelease(source);
+        }
+        lacks_symbols(&typed)
+    }
+
+    fn lacks_symbols(typed: &[u16]) -> bool {
+        // A layout that can't be read says nothing
+        !typed.is_empty() && ('!'..='~').any(|c| c.is_ascii_punctuation() && !typed.contains(&(c as u16)))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn some_layouts_need_option() {
+            let needs = |t: &str| super::lacks_symbols(&t.encode_utf16().collect::<Vec<_>>());
+            let us = "`1234567890-=[]\\;',./~!@#$%^&*()_+{}|:\"<>?abc";
+            assert!(!needs(us));
+            // As on British keyboards
+            assert!(needs(&us.replace('#', "£")));
+            assert!(!needs(""));
         }
     }
 }
