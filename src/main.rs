@@ -352,7 +352,10 @@ fn prepare(
 }
 
 fn options(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
-    eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, persist_window: false, ..Default::default() }
+    let mut o = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, persist_window: false, ..Default::default() };
+    // All windows share a thread there, which would wait for the screen after every frame. See `mac::Pace`
+    o.glow_options.vsync = !cfg!(target_os = "macos");
+    o
 }
 
 /// Open a window and stay until it closes.

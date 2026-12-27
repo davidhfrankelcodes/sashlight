@@ -15,10 +15,10 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSUserD
 use serde_json::{Value, json};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
-use std::sync::{Arc, Weak};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::WindowId;
@@ -345,6 +345,39 @@ pub fn open_described(v: &Value, near: Option<egui::Pos2>) {
     open(Request { cli, name: v["name"].as_str().unwrap_or("").into(), near, from_outside: true, ..Default::default() });
 }
 
+/// Decides when a window may draw. On average that is as often as its screen shows something new, but
+/// a few frames may come at once, so that what was typed is seen without waiting for the next turn.
+struct Pace {
+    left: f64,
+    at: Instant,
+    /// How long the screen shows a frame.
+    turn: Duration,
+    /// One had to wait until then.
+    owed: Option<Instant>,
+}
+
+impl Pace {
+    const BURST: f64 = 3.0;
+
+    fn new() -> Self {
+        Pace { left: Self::BURST, at: Instant::now(), turn: Duration::from_micros(16_667), owed: None }
+    }
+
+    /// Take a turn if there is one left.
+    fn may_draw(&mut self, now: Instant) -> bool {
+        let new = now.saturating_duration_since(self.at).as_secs_f64() / self.turn.as_secs_f64();
+        self.left = (self.left + new).min(Self::BURST);
+        self.at = now;
+        // Timers can be a hair early
+        let may = self.left > 0.99;
+        if may {
+            self.left -= 1.0;
+        }
+        self.owed = (!may).then(|| now + self.turn.mul_f64(1.0 - self.left));
+        may
+    }
+}
+
 /// The app in a window, which says so when it is gone.
 struct Hosted(App, Rc<Cell<bool>>);
 
@@ -392,12 +425,18 @@ struct Window {
     winit: Rc<OnceCell<Weak<winit::window::Window>>>,
     /// When it wants to be woken.
     flow: ControlFlow,
+    pace: Pace,
+    /// When it wants to be drawn. eframe's own way doesn't tell which window it was.
+    asked: Asked,
 }
+
+type Asked = Arc<Mutex<Vec<UserEvent>>>;
 
 const SUPPLY: usize = 999;
 
 impl Window {
     fn new(event_loop: &EventLoop<UserEvent>, icon: &Arc<egui::IconData>) -> Self {
+        let asked = Asked::default();
         let bridge = Arc::new(Bridge::default());
         let contents: Rc<Cell<Option<(egui::ViewportBuilder, crate::Create)>>> = Default::default();
         let create: Rc<Cell<Option<crate::Create>>> = Default::default();
@@ -415,6 +454,7 @@ impl Window {
             }
         }));
         let creator = {
+            let (asked, proxy) = (asked.clone(), event_loop.create_proxy());
             let (bridge, id, ended, gl, key, winit) = (bridge.clone(), id.clone(), ended.clone(), gl.clone(), key.clone(), winit.clone());
             move |cc: &eframe::CreationContext<'_>| {
                 id.set(window_id(cc));
@@ -426,12 +466,23 @@ impl Window {
                 }
                 let app = create.take().expect("the window was built first")(cc, bridge)?;
                 key.set(app.key());
+                let proxy = Mutex::new(proxy);
+                cc.egui_ctx.set_request_repaint_callback(move |i| {
+                    let event = || UserEvent::RequestRepaint {
+                        viewport_id: i.viewport_id,
+                        when: Instant::now() + i.delay,
+                        cumulative_pass_nr: i.current_cumulative_pass_nr,
+                    };
+                    asked.lock().unwrap().push(event());
+                    // Just to wake up
+                    let _ = proxy.lock().unwrap().send_event(event());
+                });
                 Ok(Box::new(Hosted(app, ended)) as Box<dyn eframe::App>)
             }
         };
         let inner = eframe::create_native("sashlight", options, Box::new(creator), event_loop);
         let app = Wrapper { inner, bridge, mods: Default::default(), alt_types: false };
-        Window { app, contents, id, key, ended, gl, winit, flow: ControlFlow::Wait }
+        Window { app, contents, id, key, ended, gl, winit, flow: ControlFlow::Wait, pace: Pace::new(), asked }
     }
 
     /// The `NSWindow`.
@@ -480,6 +531,30 @@ impl Window {
         };
         if let Some(w) = self.winit.get().and_then(Weak::upgrade) {
             w.set_option_as_alt(alt);
+        }
+    }
+
+    /// Whether to draw now. If not, `draw_owed` asks again.
+    fn may_draw(&mut self) -> bool {
+        // While its size changes, the picture has to follow at once
+        let resizing = self.ns().is_some_and(|w| is(w, sel!(inLiveResize)));
+        self.pace.may_draw(Instant::now()) || resizing
+    }
+
+    fn draw_owed(&mut self) {
+        if self.pace.owed.is_some_and(|t| t <= Instant::now()) {
+            self.pace.owed = None;
+            if let Some(w) = self.winit.get().and_then(Weak::upgrade) {
+                w.request_redraw();
+            }
+        }
+    }
+
+    /// It may be on another screen now.
+    fn learn_pace(&mut self) {
+        let rate = self.winit.get().and_then(Weak::upgrade).and_then(|w| w.current_monitor()).and_then(|m| m.refresh_rate_millihertz());
+        if let Some(r) = rate.filter(|r| *r >= 20_000) {
+            self.pace.turn = Duration::from_secs_f64(1000.0 / f64::from(r));
         }
     }
 
@@ -558,6 +633,7 @@ impl Host {
             ControlFlow::Wait => None,
             ControlFlow::WaitUntil(t) => Some(t),
         });
+        let next = next.chain(self.windows.iter().filter_map(|w| w.pace.owed));
         el.set_control_flow(next.min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
@@ -656,23 +732,51 @@ impl ApplicationHandler<UserEvent> for Host {
     }
     fn new_events(&mut self, el: &ActiveEventLoop, c: StartCause) {
         // The first comes before there are windows
-        if c != StartCause::Init {
-            self.each(el, |w| w.new_events(el, c));
+        if c == StartCause::Init {
+            return;
         }
+        let now = Instant::now();
+        for w in &mut self.windows {
+            w.draw_owed();
+            // All that eframe does here is draw what is due
+            let due = match w.flow {
+                ControlFlow::Poll => true,
+                ControlFlow::Wait => false,
+                ControlFlow::WaitUntil(t) => t <= now,
+            };
+            if due {
+                w.run(el, |w| w.new_events(el, c));
+            }
+        }
+        self.settle(el);
     }
     fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
-        // It doesn't say whose it is. The wrong ones draw once too often at worst
+        let mut known = false;
+        for w in &mut self.windows {
+            let asked = std::mem::take(&mut *w.asked.lock().unwrap());
+            for e in asked {
+                known = true;
+                w.run(el, |w| w.user_event(el, e));
+            }
+        }
+        if known {
+            return self.settle(el);
+        }
+        // Someone else's, or already dealt with. The wrong windows draw once too often at worst
         let UserEvent::RequestRepaint { viewport_id, when, cumulative_pass_nr } = e;
         self.each(el, |w| w.user_event(el, UserEvent::RequestRepaint { viewport_id, when, cumulative_pass_nr }));
     }
-    fn device_event(&mut self, el: &ActiveEventLoop, id: DeviceId, e: DeviceEvent) {
-        self.each(el, |w| w.device_event(el, id, e.clone()));
-    }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
         if let Some(w) = self.windows.iter_mut().find(|w| w.id.get() == Some(id)) {
-            use WindowEvent::{Focused, KeyboardInput, MouseInput, Occluded};
+            use WindowEvent::{Focused, KeyboardInput, MouseInput, Moved, Occluded, RedrawRequested, ScaleFactorChanged};
             if matches!(e, Occluded(false) | Focused(true) | KeyboardInput { .. } | MouseInput { .. }) {
                 w.notice_restored();
+            }
+            if matches!(e, Focused(true) | Moved(_) | ScaleFactorChanged { .. }) {
+                w.learn_pace();
+            }
+            if matches!(e, RedrawRequested) && !w.may_draw() {
+                return self.settle(el);
             }
             if let WindowEvent::ModifiersChanged(m) = &e {
                 w.set_option_key(m);
@@ -1218,6 +1322,22 @@ pub mod hotkeys {
 mod tests {
     use super::*;
     use objc2_foundation::NSSize;
+
+    #[test]
+    fn a_window_draws_at_once_but_no_more_than_the_screen() {
+        let start = Instant::now();
+        let mut p = Pace { left: Pace::BURST, at: start, turn: Duration::from_millis(10), owed: None };
+        // What was typed, and the answer to it
+        assert!(p.may_draw(start) && p.may_draw(start) && p.may_draw(start));
+        assert!(!p.may_draw(start));
+        assert_eq!(p.owed, Some(start + Duration::from_millis(10)));
+        // Asking all the time, for a second
+        let drawn = (1..=1000).filter(|i| p.may_draw(start + Duration::from_millis(*i))).count();
+        assert!((99..=101).contains(&drawn), "{drawn}");
+        // A long pause isn't saved up
+        let later = start + Duration::from_secs(60);
+        assert_eq!((0..9).filter(|_| p.may_draw(later)).count(), 3);
+    }
 
     #[test]
     fn windows_keep_their_place_on_another_screen() {
