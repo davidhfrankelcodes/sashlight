@@ -832,6 +832,9 @@ impl App {
         #[cfg(target_os = "macos")]
         self.apply_global_keys(ctx);
         if hid && !self.settings.globals.minimize_to_notification_area {
+            #[cfg(target_os = "macos")]
+            crate::tray::all_back();
+            #[cfg(target_os = "linux")]
             crate::tray::unhide();
         }
         self.forget_unwanted();

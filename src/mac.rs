@@ -76,17 +76,25 @@ enum Ask {
     Summon(Summon),
     /// The window with this key.
     PutAway(u32),
+    /// Someone clicked the icon in the Dock.
+    Reopen,
+    /// Show the windows that were hidden in the menu bar.
+    AllBack,
 }
 thread_local!(static ASKS: RefCell<Vec<Ask>> = const { RefCell::new(vec![]) });
 
 /// Bring a window to the front soon, or put it away. Also only from that thread.
 pub fn summon(s: Summon) {
-    ASKS.with_borrow_mut(|q| q.push(Ask::Summon(s)));
+    ask(Ask::Summon(s));
 }
 
 /// Hide the quake window, which `key` belongs to.
 pub fn put_away(key: u32) {
-    ASKS.with_borrow_mut(|q| q.push(Ask::PutAway(key)));
+    ask(Ask::PutAway(key));
+}
+
+fn ask(a: Ask) {
+    ASKS.with_borrow_mut(|q| q.push(a));
 }
 
 fn ns_app() -> Retained<AnyObject> {
@@ -204,8 +212,7 @@ thread_local! {
 /// macOS keeps the title bars of windows below the menu bar, even if they are only to slide in from there.
 /// We place the quake window ourselves, so let that go anywhere.
 fn unbind(w: &AnyObject) {
-    use objc2::ffi::class_addMethod;
-    use objc2::runtime::{AnyClass, Imp, Sel};
+    use objc2::runtime::{Imp, Sel};
     type Limit = extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect;
     extern "C-unwind" fn limit(w: &AnyObject, _: Sel, frame: NSRect, screen: *mut AnyObject) -> NSRect {
         if std::ptr::eq(w, QUAKE.get()) {
@@ -221,23 +228,40 @@ fn unbind(w: &AnyObject) {
     let () = unsafe { objc2::msg_send![w, setAnimationBehavior: NO_ANIMATION] };
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let own = sel!(constrainFrameRect:toScreen:);
-        // Safe: winit's class for windows doesn't have it, and gets it with the types of the method it stands in for
-        unsafe {
-            if let Some(m) = objc2::class!(NSWindow).instance_method(own) {
-                let class: *const AnyClass = w.class();
-                let types = objc2::ffi::method_getTypeEncoding(m);
-                class_addMethod(class.cast_mut(), own, std::mem::transmute::<Limit, Imp>(limit), types);
-            }
-        }
+        // Safe: `Limit` is the type of that method
+        unsafe { override_window(w, sel!(constrainFrameRect:toScreen:), std::mem::transmute::<Limit, Imp>(limit)) }
     });
+}
+
+/// Give winit's class for windows a method that `NSWindow` has, which it doesn't override itself.
+///
+/// # Safety
+/// `f` has to have the type of that method.
+unsafe fn override_window(w: &AnyObject, method: objc2::runtime::Sel, f: objc2::runtime::Imp) {
+    if let Some(m) = objc2::class!(NSWindow).instance_method(method) {
+        let class: *const objc2::runtime::AnyClass = w.class();
+        // Safe: it has the types of the method it stands in for
+        unsafe { objc2::ffi::class_addMethod(class.cast_mut(), method, f, objc2::ffi::method_getTypeEncoding(m)) };
+    }
+}
+
+const FULL_SCREEN: usize = 1 << 14;
+
+fn is_full_screen(w: &AnyObject) -> bool {
+    // Safe: that is what the method returns
+    let style: usize = unsafe { objc2::msg_send![w, styleMask] };
+    style & FULL_SCREEN != 0
+}
+
+/// Whether a window is neither on a desktop nor in the Dock.
+fn is_away(w: &AnyObject) -> bool {
+    !is(w, sel!(isVisible)) && !is(w, sel!(isMiniaturized))
 }
 
 /// Bring a window to the front. The quake window goes to the top of the screen.
 fn come(w: &AnyObject, s: &Summon, is_quake: bool) {
     use objc2::{class, msg_send};
     const MOVES_TO_ACTIVE_SPACE: usize = 1 << 1;
-    const FULL_SCREEN: usize = 1 << 14;
     let app = ns_app();
     // Safe: these are the types of those methods, and this is the main thread
     unsafe {
@@ -247,8 +271,7 @@ fn come(w: &AnyObject, s: &Summon, is_quake: bool) {
             BEFORE.set(None);
         }
         let hidden = is(&app, sel!(isHidden)) || !is(w, sel!(isVisible));
-        let style: usize = msg_send![w, styleMask];
-        let movable = style & FULL_SCREEN == 0;
+        let movable = !is_full_screen(w);
         let fetch = s.desktop != Desktop::Any && movable && !is_quake;
         if is_quake && movable && !is(w, sel!(isKeyWindow)) {
             // This makes it forget its desktop, so that it opens on the one its screen shows.
@@ -475,6 +498,9 @@ impl Host {
                             go(w, true, self.others(w));
                         }
                     }
+                    Ask::Reopen => self.reopen(),
+                    Ask::AllBack if is(&ns_app(), sel!(isHidden)) => tray::unhide(),
+                    Ask::AllBack => self.away().for_each(|w| tell(w, sel!(orderFront:))),
                 }
             }
             let asked = REQUESTS.take();
@@ -501,6 +527,19 @@ impl Host {
         self.windows.iter().filter_map(Window::ns).any(|o| !std::ptr::eq(o, w) && is(o, sel!(isVisible)))
     }
 
+    /// The windows that are hidden in the menu bar. The quake window isn't, as it has a key of its own.
+    fn away(&self) -> impl Iterator<Item = &AnyObject> {
+        self.windows.iter().filter_map(Window::ns).filter(|w| is_away(w) && !std::ptr::eq(*w, QUAKE.get()))
+    }
+
+    /// macOS brings back a window from the Dock by itself, but doesn't know about hidden ones.
+    fn reopen(&self) {
+        let nothing = self.windows.iter().filter_map(Window::ns).all(is_away);
+        if nothing && let Some(w) = ipc::windows().iter().find(|w| !w.is_quake() && self.ns(w).is_some()) {
+            summon(tray::to(w.id, false));
+        }
+    }
+
     /// When the whole app was hidden for the quake window, that shouldn't come back along with another one.
     fn keep_quake_away(&self, all: &[ipc::Window], unless: Option<&AnyObject>) {
         if is(&ns_app(), sel!(isHidden)) {
@@ -516,7 +555,7 @@ impl Host {
     fn summon(&self, s: &Summon) {
         let mut all = ipc::windows();
         all.retain(|w| self.ns(w).is_some());
-        let here = |w: &ipc::Window| self.ns(w).is_some_and(|n| is(n, sel!(isOnActiveSpace)) || is(n, sel!(isMiniaturized)));
+        let here = |w: &ipc::Window| self.ns(w).is_some_and(|n| is(n, sel!(isOnActiveSpace)) || !is(n, sel!(isVisible)));
         if let Some(found) = s.choose(&all, here)
             && let Some(w) = self.ns(found)
         {
@@ -550,6 +589,9 @@ impl Host {
         }
         w.contents.set(Some((viewport, create)));
         w.run(el, |w| w.resumed(el));
+        if let Some(n) = w.ns() {
+            tray::take_minimized(n);
+        }
         if let Some(n) = w.ns().filter(|_| is_quake) {
             // It isn't where it should be yet, so have it come again from there
             tell(n, sel!(orderOut:));
@@ -619,6 +661,7 @@ pub fn run(
     repeat_keys();
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     let icon = Arc::new(icon());
+    tray::listen_to_dock();
     let supply = (0..SUPPLY).map(|_| Window::new(&event_loop, &icon)).collect();
     open(Request { cli, name, tab: adopted.map(|a| a.0), restore, ..Default::default() });
     event_loop.run_app(&mut Host { supply, windows: vec![] })?;
@@ -655,22 +698,197 @@ pub mod appearance {
     pub fn watch(_: impl Fn() + Send + 'static) {}
 }
 
-/// There is no icon in the menu bar yet.
+/// The icon in the menu bar, from which windows can be found and brought back.
 pub mod tray {
+    use super::*;
+    use objc2::runtime::{Bool, Imp, NSObject, Sel};
+    use objc2::{class, define_class, msg_send};
+    use objc2_foundation::NSString;
+
     pub const WORKSPACE: &str = "";
 
-    pub fn want(_: bool) {}
-    pub fn hide() -> bool {
-        false
+    thread_local! {
+        static SHOWN: RefCell<Option<(Retained<AnyObject>, Retained<Target>)>> = const { RefCell::new(None) };
+        static TAKES_MINIMIZED: Cell<bool> = const { Cell::new(false) };
     }
+
+    define_class!(
+        // Safe: NSObject asks nothing of its subclasses, and this has no Drop
+        #[unsafe(super(NSObject))]
+        #[name = "SashlightMenuBar"]
+        struct Target;
+
+        impl Target {
+            #[unsafe(method(menuNeedsUpdate:))]
+            fn needs_update(&self, menu: &AnyObject) {
+                fill(menu, self, &ipc::windows());
+            }
+            #[unsafe(method(choose:))]
+            fn choose(&self, item: &AnyObject) {
+                // Safe: that is what the method returns
+                match unsafe { msg_send![item, tag] } {
+                    0isize => open(Request { from_outside: true, ..Default::default() }),
+                    id => summon(to(id.unsigned_abs() as u64, ipc::windows().iter().any(|w| w.id == id as u64 && w.is_quake()))),
+                }
+                hotkeys::wake();
+            }
+        }
+    );
+
+    /// How to go to the window with this number.
+    pub(super) fn to(id: u64, is_quake: bool) -> Summon {
+        if is_quake {
+            return Summon { toggle: false, ..Summon::quake() };
+        }
+        Summon { name: Some(id.to_string()), desktop: Desktop::Any, monitor: Monitor::Any, toggle: false, slide: 0 }
+    }
+
+    /// Have the icon there or not, and hide minimized windows in it or not. Every window asks for the same.
+    pub fn want(on: bool, minimized: bool) {
+        if cfg!(test) {
+            return;
+        }
+        TAKES_MINIMIZED.set(minimized);
+        SHOWN.with_borrow_mut(|shown| {
+            // Safe: these are the types of those methods, and windows are on the main thread
+            unsafe {
+                let bar: Retained<AnyObject> = msg_send![class!(NSStatusBar), systemStatusBar];
+                if !on && let Some((item, _)) = shown.take() {
+                    let _: () = msg_send![&*bar, removeStatusItem: &*item];
+                } else if on && shown.is_none() {
+                    const SQUARE: f64 = -2.0;
+                    let item: Retained<AnyObject> = msg_send![&*bar, statusItemWithLength: SQUARE];
+                    let button: Option<Retained<AnyObject>> = msg_send![&*item, button];
+                    if let Some(b) = button {
+                        let _: () = msg_send![&*b, setImage: image().as_deref()];
+                        let _: () = msg_send![&*b, setToolTip: ns_string!("Sashlight")];
+                    }
+                    let target: Retained<Target> = msg_send![<Target as objc2::ClassType>::class(), new];
+                    let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
+                    let _: () = msg_send![&*menu, setDelegate: &*target];
+                    let _: () = msg_send![&*item, setMenu: &*menu];
+                    *shown = Some((item, target));
+                }
+            }
+        });
+    }
+
+    /// What is in the menu, with the number of each window. New ones start at 1.
+    fn entries(windows: &[ipc::Window]) -> Vec<(String, isize)> {
+        let mut out: Vec<_> = ipc::labels(windows).into_iter().zip(windows.iter().map(|w| w.id as isize)).collect();
+        out.push(("New window".into(), 0));
+        out
+    }
+
+    fn fill(menu: &AnyObject, target: &Target, windows: &[ipc::Window]) {
+        // Safe: these are the types of those methods, and menus are on the main thread
+        unsafe {
+            let _: () = msg_send![menu, removeAllItems];
+            for (label, id) in entries(windows) {
+                if id == 0 && !windows.is_empty() {
+                    let line: Retained<AnyObject> = msg_send![class!(NSMenuItem), separatorItem];
+                    let _: () = msg_send![menu, addItem: &*line];
+                }
+                let item: Retained<AnyObject> =
+                    msg_send![menu, addItemWithTitle: &*NSString::from_str(&label), action: sel!(choose:), keyEquivalent: ns_string!("")];
+                let _: () = msg_send![&*item, setTarget: target];
+                let _: () = msg_send![&*item, setTag: id];
+            }
+        }
+    }
+
+    fn png() -> Option<Vec<u8>> {
+        // Twice the size it is shown at, for sharp screens
+        let i = crate::icon::draw_svg(include_bytes!("../macos/menubar.svg"), 36)?;
+        let data = i.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+        let mut out = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_raw(i.width() as u32, i.height() as u32, data)?.write_to(&mut out, image::ImageFormat::Png).ok()?;
+        Some(out.into_inner())
+    }
+
+    /// Only its shape counts. macOS gives it the color of the menu bar.
+    fn image() -> Option<Retained<AnyObject>> {
+        let png = png()?;
+        // Safe: these are the types of those methods, and the data is copied
+        unsafe {
+            let data: Retained<AnyObject> =
+                msg_send![class!(NSData), dataWithBytes: png.as_ptr().cast::<std::ffi::c_void>(), length: png.len()];
+            let image: Option<Retained<AnyObject>> = msg_send![msg_send![class!(NSImage), alloc], initWithData: &*data];
+            let image = image?;
+            let _: () = msg_send![&*image, setSize: objc2_foundation::NSSize::new(18.0, 18.0)];
+            let _: () = msg_send![&*image, setTemplate: true];
+            Some(image)
+        }
+    }
+
+    /// Minimizing this window hides it in the menu bar, if that is wanted. This way that also goes for
+    /// the button in the title bar.
+    pub(super) fn take_minimized(w: &AnyObject) {
+        type Miniaturize = extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject);
+        extern "C-unwind" fn miniaturize(w: &AnyObject, _: Sel, sender: *mut AnyObject) {
+            if TAKES_MINIMIZED.get() && !std::ptr::eq(w, QUAKE.get()) && !is_full_screen(w) {
+                return tell(w, sel!(orderOut:));
+            }
+            // Safe: what would have happened without this method, which is only there for windows
+            unsafe { msg_send![super(w, class!(NSWindow)), miniaturize: sender] }
+        }
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // Safe: `Miniaturize` is the type of that method
+        ONCE.call_once(|| unsafe { override_window(w, sel!(miniaturize:), std::mem::transmute::<Miniaturize, Imp>(miniaturize)) });
+    }
+
+    /// Hear about clicks on the icon in the Dock, which winit doesn't tell.
+    pub(super) fn listen_to_dock() {
+        type Reopen = extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject, Bool) -> Bool;
+        extern "C-unwind" fn reopen(_: &AnyObject, _: Sel, _: *mut AnyObject, _: Bool) -> Bool {
+            ask(Ask::Reopen);
+            hotkeys::wake();
+            // Go on as usual
+            Bool::YES
+        }
+        // Safe: winit's class doesn't have that method, and these are the types that Apple gives for it
+        unsafe {
+            let delegate: Option<Retained<AnyObject>> = msg_send![&*ns_app(), delegate];
+            if let Some(d) = delegate {
+                let class: *const objc2::runtime::AnyClass = d.class();
+                let types = if cfg!(target_arch = "aarch64") { c"B@:@B" } else { c"c@:@c" };
+                let f = std::mem::transmute::<Reopen, Imp>(reopen);
+                objc2::ffi::class_addMethod(class.cast_mut(), sel!(applicationShouldHandleReopen:hasVisibleWindows:), f, types.as_ptr());
+            }
+        }
+    }
+
+    /// Show windows that were hidden because they were minimized.
+    pub fn all_back() {
+        ask(Ask::AllBack);
+    }
+
     /// Undo what `globalSummon` or Cmd+H did. Until then no window can take the focus.
     pub fn unhide() {
-        let app = super::ns_app();
-        // Safe: these are the types of those methods, and windows are on the main thread
-        unsafe {
-            if objc2::msg_send![&*app, isHidden] {
-                let _: () = objc2::msg_send![&*app, unhide: std::ptr::null::<super::AnyObject>()];
-            }
+        let app = ns_app();
+        if is(&app, sel!(isHidden)) {
+            tell(&app, sel!(unhide:));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_menu_lists_windows() {
+            let w = |id, title: &str| ipc::Window::example(id, "", title);
+            assert_eq!(entries(&[]), [("New window".to_string(), 0)]);
+            let all = entries(&[w(4, "vim"), w(2, "my_file")]);
+            assert_eq!(all, [("vim".to_string(), 4), ("my_file".to_string(), 2), ("New window".to_string(), 0)]);
+        }
+
+        #[test]
+        fn the_icon_has_a_shape() {
+            let i = image::load_from_memory(&png().unwrap()).unwrap().to_rgba8();
+            assert_eq!(i.dimensions(), (36, 36));
+            let seen = i.pixels().filter(|p| p.0[3] > 128).count();
+            assert!((200..900).contains(&seen), "{seen}");
         }
     }
 }
@@ -760,6 +978,11 @@ pub mod hotkeys {
         })
     }
 
+    /// Have the host look at what it was asked. It does so after every event, so make one.
+    pub fn wake() {
+        KEYS.with_borrow(|k| k.ctx.iter().for_each(egui::Context::request_repaint));
+    }
+
     extern "C" fn pressed(_: Ref, event: Ref, _: *mut c_void) -> i32 {
         let mut id = Id::default();
         // Safe: there is room for what is asked for
@@ -774,14 +997,11 @@ pub mod hotkeys {
                 (&raw mut id).cast(),
             )
         };
-        if r == 0 {
-            KEYS.with_borrow(|k| {
-                if let (Some((_, s)), Some(ctx)) = (k.wanted.get(id.id as usize), &k.ctx) {
-                    summon(s.clone());
-                    // The host looks at it after the next event, so make one
-                    ctx.request_repaint();
-                }
-            });
+        if r == 0
+            && let Some(s) = KEYS.with_borrow(|k| k.wanted.get(id.id as usize).map(|(_, s)| s.clone()))
+        {
+            summon(s);
+            wake();
         }
         0
     }

@@ -28,7 +28,6 @@ pub struct Window {
     pub id: u64,
     pub name: String,
     /// Of the tab in front.
-    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "for the tray icon"))]
     pub title: String,
     /// Only there for one command, so nothing else should be opened in it.
     pub temporary: bool,
@@ -80,6 +79,23 @@ pub fn windows() -> Vec<Window> {
     }
     out.sort_by_key(|w| std::cmp::Reverse(w.focused));
     out
+}
+
+/// How to call windows in a menu, so that they can be told apart.
+pub fn labels(windows: &[Window]) -> Vec<String> {
+    let all: Vec<_> = windows.iter().map(label).collect();
+    let twins = |l| all.iter().filter(|o| *o == l).count() > 1;
+    all.iter().zip(windows).map(|(l, w)| if twins(l) { format!("{l} ({})", w.id) } else { l.clone() }).collect()
+}
+
+fn label(w: &Window) -> String {
+    let title = if w.title.trim().is_empty() { format!("Window {}", w.id) } else { w.title.replace(char::is_control, " ") };
+    let all = match w.name.as_str() {
+        "" => title,
+        crate::quake::NAME => format!("Quake: {title}"),
+        n => format!("{n}: {title}"),
+    };
+    if all.chars().count() > 60 { all.chars().take(59).chain(['…']).collect() } else { all }
 }
 
 pub enum Target {
@@ -298,6 +314,20 @@ mod tests {
                 assert!(serde_json::from_str::<Value>(&text).is_ok(), "read {text:?}");
             }
         });
+    }
+
+    #[test]
+    fn windows_have_readable_labels() {
+        let l = |name: &str, title: &str| label(&Window::example(3, name, title));
+        assert_eq!(l("", "~/src"), "~/src");
+        assert_eq!(l("", " "), "Window 3");
+        assert_eq!(l("work", "vim"), "work: vim");
+        assert_eq!(l("_quake", "my_file"), "Quake: my_file");
+        assert_eq!(l("", "a\nb"), "a b");
+        assert_eq!(l("", "✳ Claude Code"), "✳ Claude Code");
+        assert_eq!(l("", &"é".repeat(80)).chars().count(), 60);
+        let all = [Window::example(1, "", "Bash"), Window::example(2, "", "vim"), Window::example(3, "", "Bash")];
+        assert_eq!(labels(&all), ["Bash (1)", "vim", "Bash (3)"]);
     }
 
     #[test]
