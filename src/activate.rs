@@ -94,6 +94,9 @@ struct Heard {
     /// Of the last key or click in this window. It proves that the user is here, and winit keeps its
     /// own to itself.
     serial: Option<u32>,
+    /// Of when the keyboard came to this window. GNOME wants this one after a button
+    /// was let go, while KDE wants that of the button.
+    entered: Option<u32>,
     token: Option<String>,
     /// The window to borrow a token with may be drawn.
     configured: bool,
@@ -172,13 +175,17 @@ impl Dispatch<WlKeyboard, ()> for Heard {
         if let wl_keyboard::Event::Enter { serial, .. } | wl_keyboard::Event::Key { serial, .. } = e {
             h.serial = Some(serial);
         }
+        if let wl_keyboard::Event::Enter { serial, .. } = e {
+            h.entered = Some(serial);
+        }
     }
 }
 
 impl Dispatch<WlPointer, ()> for Heard {
     fn event(h: &mut Self, _: &WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let wl_pointer::Event::Button { serial, .. } = e {
-            h.serial = Some(serial);
+        if let wl_pointer::Event::Button { serial, state, .. } = e {
+            let released = state == WEnum::Value(wl_pointer::ButtonState::Released);
+            h.serial = h.entered.filter(|_| released && crate::appearance::on_desktop("GNOME")).or(Some(serial));
         }
     }
 }

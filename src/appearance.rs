@@ -30,20 +30,23 @@ pub fn watch(changed: impl Fn() + Send + 'static) {
     });
 }
 
+pub fn on_desktop(name: &str) -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|d| d == name))
+}
+
 async fn follow(changed: impl Fn()) -> zbus::Result<()> {
     let bus = Connection::session().await?;
-    let on = |name: &str| std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|d| d == name));
     let set = |light: bool| {
         if LIGHT.swap(light, Relaxed) != light {
             changed();
         }
     };
-    if on("XFCE") && follow_xfce(&bus, &set).await.is_ok() {
+    if on_desktop("XFCE") && follow_xfce(&bus, &set).await.is_ok() {
         return Ok(());
     }
     let set = |v| {
         if let Some(n) = number(v) {
-            set(is_light(n, on("GNOME") || on("X-Cinnamon")));
+            set(is_light(n, on_desktop("GNOME") || on_desktop("X-Cinnamon")));
         }
     };
     let portal =

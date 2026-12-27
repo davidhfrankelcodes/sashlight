@@ -1,0 +1,28 @@
+# A desktop to try Sashlight on, without a screen. See run.sh
+FROM docker.io/library/ubuntu:26.04
+ARG DESKTOP
+ENV DEBIAN_FRONTEND=noninteractive
+RUN set -eu; \
+    common="dbus dbus-bin python3 procps fonts-dejavu-core fonts-jetbrains-mono adwaita-icon-theme libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libglx-mesa0 libgl1 libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libwayland-client0 libwayland-egl1"; \
+    x11="xserver-xorg-core xserver-xorg-video-dummy x11-utils x11-xkb-utils xkb-data x11-xserver-utils xdotool wmctrl xclip imagemagick"; \
+    wayland="xwayland wl-clipboard"; \
+    case "$DESKTOP" in \
+        gnome) some="$wayland gnome-shell gsettings-desktop-schemas" ;; \
+        kde) some="$wayland kwin-wayland plasma-workspace plasma-desktop qdbus-qt6" ;; \
+        xfce) some="$x11 xfwm4 xfce4-panel xfdesktop4 xfce4-session xfce4-settings" ;; \
+        mate) some="$x11 marco mate-panel mate-session-manager mate-settings-daemon caja" ;; \
+        lxqt) some="$x11 openbox lxqt-session lxqt-panel lxqt-qtplugin pcmanfm-qt" ;; \
+        cinnamon) some="$x11 cinnamon cinnamon-session cinnamon-settings-daemon nemo" ;; \
+        *) echo "unknown desktop: $DESKTOP"; exit 1 ;; \
+    esac; \
+    apt-get update -q; \
+    apt-get install -yq --no-install-recommends $common $some > /tmp/apt.log 2>&1 || { tail -40 /tmp/apt.log; exit 1; }; \
+    rm -rf /var/lib/apt/lists/*; \
+    if [ -e /usr/bin/kwin_wayland ]; then cp /usr/bin/kwin_wayland /tmp/k; mv /tmp/k /usr/bin/kwin_wayland; fi
+# (KWin comes with a capability that containers don't have, and a copy is without)
+RUN useradd -m -s /bin/bash tester && install -d -o tester -m 700 /run/user/1001 && install -d -m 1777 /tmp/.X11-unix
+USER tester
+ENV DESKTOP=$DESKTOP HOME=/home/tester XDG_RUNTIME_DIR=/run/user/1001 LANG=C.UTF-8 LIBGL_ALWAYS_SOFTWARE=1
+WORKDIR /home/tester
+# Desktops say a lot, which is only of interest when they fail to start
+CMD ["sh", "-c", "exec dbus-run-session python3 -u /tests/test.py 2> /out/session.log"]
