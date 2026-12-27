@@ -111,11 +111,10 @@ impl ksni::Tray for Icon {
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         let mut out: Vec<ksni::MenuItem<Self>> = vec![];
-        let labels: Vec<_> = self.windows.iter().map(label).collect();
-        for (w, l) in self.windows.iter().zip(&labels) {
+        for (w, l) in self.windows.iter().zip(ipc::labels(&self.windows)) {
             let to = w.clone();
-            let twins = labels.iter().filter(|o| *o == l).count() > 1;
-            let label = if twins { format!("{l} ({})", w.id) } else { l.clone() };
+            // A single one marks a shortcut
+            let label = l.replace('_', "__");
             out.push(StandardItem { label, activate: Box::new(move |_, token| show(&to, token)), ..Default::default() }.into());
         }
         if !out.is_empty() {
@@ -140,19 +139,6 @@ fn pixmap(side: u32) -> Option<ksni::Icon> {
     let data = img.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect::<Vec<u8>>();
     let data = data.as_chunks::<4>().0.iter().flat_map(|[r, g, b, a]| [*a, *r, *g, *b]).collect();
     Some(ksni::Icon { width: img.resolution()[0] as i32, height: img.resolution()[1] as i32, data })
-}
-
-/// How a window is called in the menu.
-fn label(w: &ipc::Window) -> String {
-    let title = if w.title.trim().is_empty() { format!("Window {}", w.id) } else { w.title.replace(char::is_control, " ") };
-    let all = match w.name.as_str() {
-        "" => title,
-        quake::NAME => format!("Quake: {title}"),
-        n => format!("{n}: {title}"),
-    };
-    let short = if all.chars().count() > 60 { all.chars().take(59).chain(['…']).collect() } else { all };
-    // A single one marks a shortcut
-    short.replace('_', "__")
 }
 
 fn new_window(token: Option<String>) {
@@ -222,18 +208,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_have_readable_labels() {
-        let l = |name: &str, title: &str| label(&ipc::Window::example(3, name, title));
-        assert_eq!(l("", "~/src"), "~/src");
-        assert_eq!(l("", " "), "Window 3");
-        assert_eq!(l("work", "vim"), "work: vim");
-        assert_eq!(l("_quake", "my_file"), "Quake: my__file");
-        assert_eq!(l("", "a\nb"), "a b");
-        assert_eq!(l("", "✳ Claude Code"), "✳ Claude Code");
-        assert_eq!(l("", &"é".repeat(80)).chars().count(), 60);
-    }
-
-    #[test]
     fn the_icon_is_drawn_in_every_size() {
         let icons = ksni::Tray::icon_pixmap(&Icon { windows: vec![] });
         assert_eq!(icons.len(), 5);
@@ -253,6 +227,7 @@ mod tests {
         };
         assert_eq!(menu(&[]), ["New window"]);
         assert_eq!(menu(&["Bash", "vim", "Bash"]), ["Bash (1)", "vim", "Bash (3)", "-", "New window"]);
+        assert_eq!(menu(&["my_file"])[0], "my__file");
     }
 
     #[test]

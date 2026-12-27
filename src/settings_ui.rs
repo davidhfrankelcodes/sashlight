@@ -63,6 +63,8 @@ use Kind::*;
 /// `path` separates nested keys with '/', because setting names contain dots.
 struct Field(&'static str, &'static str, &'static str, Kind);
 
+const MAC: bool = cfg!(target_os = "macos");
+
 const STARTUP: &[Field] = &[
     Field("defaultProfile", "Default profile", "Opens when you click the + button or press the new tab shortcut.", Profile),
     Field(
@@ -160,11 +162,16 @@ const APPEARANCE: &[Field] = &[
     ),
     Field("alwaysOnTop", "Always on top", "Not every Wayland compositor supports this.", Bool),
     Field("autoHideWindow", "Hide the window when it loses focus", "", Bool),
-    Field("alwaysShowNotificationIcon", "Always show an icon in the tray", "One for all windows. Its menu lists them.", Bool),
+    Field(
+        "alwaysShowNotificationIcon",
+        if MAC { "Always show an icon in the menu bar" } else { "Always show an icon in the tray" },
+        "One for all windows. Its menu lists them.",
+        Bool,
+    ),
     Field(
         "minimizeToNotificationArea",
-        "Hide the window in the tray when it is minimized",
-        "Hiding needs Hyprland. Elsewhere it is minimized as usual.",
+        if MAC { "Hide the window in the menu bar when it is minimized" } else { "Hide the window in the tray when it is minimized" },
+        if MAC { "Choose it from the icon there to bring it back." } else { "Hiding needs Hyprland. Elsewhere it is minimized as usual." },
         Bool,
     ),
     Field("disableAnimations", "Disable animations", "Also stops the cursor from blinking.", Bool),

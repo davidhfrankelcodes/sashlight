@@ -354,9 +354,11 @@ impl App {
         if let Some(k) = self.key().filter(|_| self.is_quake()) {
             return crate::mac::put_away(k);
         }
-        if !(self.settings.globals.minimize_to_notification_area && crate::tray::hide()) {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        #[cfg(target_os = "linux")]
+        if self.settings.globals.minimize_to_notification_area && crate::tray::hide() {
+            return;
         }
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 
     /// Take the keys for `globalSummon` everywhere, not just in our windows.
@@ -370,7 +372,11 @@ impl App {
     /// Have the tray icon there or not, as the settings say.
     pub(super) fn apply_tray(&self) {
         let g = &self.settings.globals;
-        crate::tray::want(g.always_show_notification_icon || g.minimize_to_notification_area);
+        let on = g.always_show_notification_icon || g.minimize_to_notification_area;
+        #[cfg(target_os = "macos")]
+        crate::tray::want(on, g.minimize_to_notification_area);
+        #[cfg(target_os = "linux")]
+        crate::tray::want(on);
     }
 
     /// Keep the title that others see up to date. Some programs change it many times a second.

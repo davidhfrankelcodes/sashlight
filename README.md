@@ -147,7 +147,7 @@ For the command line options, link the program inside it to a folder in your `PA
 
 The usual shortcuts work next to the ones from
 Windows Terminal, such as Cmd+C, Cmd+V, Cmd+T, Cmd+W and Cmd+comma. In `settings.json`, write Cmd
-as `win` or `cmd`. The tray icon is missing.
+as `win` or `cmd`.
 
 ## Summoning a window
 
@@ -221,6 +221,9 @@ With `minimizeToNotificationArea`, minimizing a window hides it until you choose
 Hiding needs Hyprland with a Lua config. Tiling compositors don't show the minimize button unless you
 set `windowButtons` to `always`. On other desktops windows are minimized as usual. In GNOME, clicking
 the icon opens its menu.
+
+On macOS the icon is in the menu bar, and clicking it opens the menu. Hiding minimized windows works
+there too. A click on the icon in the Dock also brings back the last one, if no other window is open.
 
 ## Pixel shaders
 
