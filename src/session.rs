@@ -624,6 +624,65 @@ impl Session {
         (first <= end).then(|| (Point::new(Line(first), Column(0)), Point::new(Line(end), t.last_column())))
     }
 
+    /// The commands still in the buffer, newest first and each once, and what is typed at the prompt now,
+    /// up to the cursor, with how many characters that is. Needs shell integration.
+    pub fn commands(&self) -> (Vec<String>, String, usize) {
+        let t = self.term.lock();
+        let (grid, cols) = (t.grid(), t.columns());
+        let tagged = |p: Point, tag: &str| grid[p].hyperlink().filter(|h| h.uri().starts_with(tag));
+        let cursor = grid.cursor.point;
+        let now = grid.cursor.template.hyperlink().filter(|h| h.uri().starts_with(COMMAND));
+        let (mut found, mut typed, mut last): (Vec<String>, _, Option<String>) = (vec![], (String::new(), 0), None);
+        for l in t.topmost_line().0..=t.bottommost_line().0 {
+            for c in 0..cols {
+                let start = Point::new(Line(l), Column(c));
+                let Some(link) = tagged(start, COMMAND) else { continue };
+                if last.as_deref() == Some(link.uri()) {
+                    continue;
+                }
+                last = Some(link.uri().into());
+                // Something at the right of the line isn't what was typed
+                if c > 0 && tagged(Point::new(Line(l), Column(c - 1)), PROMPT).is_none() {
+                    continue;
+                }
+                let current = now.as_ref().is_some_and(|n| n.uri() == link.uri());
+                let (mut text, mut n, mut p, mut whole) = (String::new(), 0, start, true);
+                loop {
+                    if tagged(p, COMMAND).is_none_or(|h| h.uri() != link.uri()) {
+                        break;
+                    }
+                    if current && p >= cursor && !(p == cursor && grid.cursor.input_needs_wrap) {
+                        break;
+                    }
+                    let cell = &grid[p];
+                    if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                        text.push(cell.c);
+                        n += 1;
+                        text.extend(cell.zerowidth().into_iter().flatten());
+                    }
+                    if p.column.0 + 1 < cols {
+                        p.column += 1;
+                    } else if cell.flags.contains(Flags::WRAPLINE) && p.line < t.bottommost_line() {
+                        p = Point::new(p.line + 1, Column(0));
+                    } else {
+                        break;
+                    }
+                }
+                // The next lines of a longer command have the shell's own prompts between them
+                if p.line < t.bottommost_line() {
+                    whole = tagged(Point::new(p.line + 1, Column(0)), COMMAND).is_none_or(|h| h.uri() != link.uri());
+                }
+                if current {
+                    typed = (text, n);
+                } else if whole && !text.trim().is_empty() && !text.contains(char::is_control) {
+                    found.push(text.trim().into());
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        (found.into_iter().rev().filter(|c| seen.insert(c.clone())).collect(), typed.0, typed.1)
+    }
+
     /// The whole buffer as text.
     pub fn text(&self) -> String {
         let t = self.term.lock();
@@ -1157,6 +1216,32 @@ pub mod tests {
             assert!(t.elapsed() < Duration::from_secs(5), "still running");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn what_only_looks_like_a_command_is_not_one() {
+        let show = |parts: &[&str]| {
+            let s = run(&format!("printf {}", crate::cli::quote(&parts.concat())));
+            let _ = wait_exit(&s);
+            s.commands()
+        };
+        let (p, end) = (r"\033]133;A\007$ \033]133;B\007", r"\033]133;C\007\r\n");
+        let (clock, ls) = (r"\033[30G12:30\033[3G", "ls -l  ");
+        let none = (vec![], String::new(), 0);
+        let one = vec!["ls -l".to_string()];
+        // Text at the right end of the line, next to a command and next to none
+        assert_eq!(show(&[p, clock]), none);
+        assert_eq!(show(&[p, clock, end]), none);
+        assert_eq!(show(&[p, clock, ls, end]), (one.clone(), String::new(), 0));
+        // What is after the cursor may only be the shell's idea
+        assert_eq!(show(&[p, ls, end, p, r"git status\033[7D"]), (one.clone(), "git".into(), 3));
+        // Up to the last column, where the cursor stays on top of the last character
+        let full = "x".repeat(38);
+        assert_eq!(show(&[p, &full]), (vec![], full.clone(), 38));
+        // Without an end, the output would count
+        assert_eq!(show(&[p, ls, end, p, r"date\r\nMonday\r\n", p]), (one, String::new(), 0));
+        // Another program has the screen
+        assert_eq!(show(&[p, ls, end, r"\033[?1049h"]), none);
     }
 
     #[test]

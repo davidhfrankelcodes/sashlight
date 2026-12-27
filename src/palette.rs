@@ -67,7 +67,9 @@ pub fn fuzzy(needle: &str, hay: &str) -> Option<(i32, Vec<usize>)> {
 /// What a snippet with a name of its own sends, cut short.
 fn input_of(c: &Command) -> String {
     let Body::Run(a) = &c.body else { return String::new() };
-    let Some(input) = a.str("input").filter(|_| a.name == "sendInput").map(preview) else { return String::new() };
+    let Some(input) = a.str("input").filter(|_| a.name == "sendInput").map(|i| preview(i.trim_start_matches('\x7f'))) else {
+        return String::new();
+    };
     if input == c.name {
         return String::new();
     }
