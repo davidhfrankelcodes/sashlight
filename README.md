@@ -322,6 +322,7 @@ Wayland doesn't let a window place itself or, outside of the compositor's own me
     cargo run
     cargo test                                   # includes headless UI tests
     SASHLIGHT_SHOTS=/some/dir cargo test ui_tests # also saves a screenshot from each
+    cargo build && tests/desktop/run.sh gnome    # use it on a real desktop, in a Docker container
 
 The UI tests render through Vulkan. Without a GPU, install a software driver
 (`mesa-vulkan-drivers` on Ubuntu, `vulkan-swrast` on Arch). CI runs `cargo fmt --check`,

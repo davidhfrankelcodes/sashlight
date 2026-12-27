@@ -1,0 +1,7 @@
+{
+  "uuid": "helper@sashlight.test",
+  "name": "Test helper",
+  "description": "Lets the tests press keys, move the pointer and look at windows",
+  "version": 1,
+  "shell-version": ["46", "47", "48", "49", "50", "51", "52"]
+}

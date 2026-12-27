@@ -58,6 +58,42 @@ jobs:
           path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
           retention-days: 14
+      - run: cargo build --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sashlight-for-desktops
+          path: target/debug/sashlight
+          retention-days: 1
+
+  desktops:
+    name: Desktop (${{ matrix.desktop }})
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop: [gnome, kde, xfce, mate, lxqt, cinnamon]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sashlight-for-desktops
+          path: ${{ runner.temp }}/program
+      - name: Use it as a person would
+        run: |
+          chmod +x "$RUNNER_TEMP/program/sashlight"
+          tests/desktop/run.sh "$DESKTOP" "$RUNNER_TEMP/program/sashlight"
+        env:
+          DESKTOP: ${{ matrix.desktop }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-${{ matrix.desktop }}
+          path: target/desktop
+          if-no-files-found: ignore
+          retention-days: 14
 
   macos:
     name: macOS
