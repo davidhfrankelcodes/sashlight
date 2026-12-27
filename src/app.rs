@@ -8,7 +8,7 @@ mod windows;
 
 pub use tab_bar::paint_profile_icon;
 
-use crate::actions::{Action, Body, Command};
+use crate::actions::{Action, Body, Command, Mods};
 use crate::input::{Bridge, KeyEv};
 use crate::ipc;
 use crate::palette::Palette;
@@ -899,6 +899,9 @@ impl App {
             }
             // Keys egui also saw only trigger shortcuts, and never ones a text field needs
             if k.shared {
+                if self.copy_or_paste_outside(ctx, &k) {
+                    continue;
+                }
                 let editing = self.palette.is_some() || ctx.egui_wants_keyboard_input();
                 let text_key = !(k.mods.ctrl || k.mods.alt && !k.typed_by_alt)
                     || (k.mods.ctrl
@@ -937,6 +940,27 @@ impl App {
                 _ => {}
             }
         }
+    }
+
+    /// Have the keys that copy and paste in a terminal also do that for selected text and text fields elsewhere,
+    /// such as in dialogs. By itself, egui only knows ctrl+c and ctrl+v.
+    fn copy_or_paste_outside(&mut self, ctx: &egui::Context, k: &KeyEv) -> bool {
+        // With a terminal in view, its own selection may be meant
+        let ours = self.dialog.is_some() || self.palette.is_some() || ctx.egui_wants_keyboard_input() || self.pane().is_none();
+        // Enter copies too, but not outside of a terminal
+        if !ours || k.mods == Mods::default() {
+            return false;
+        }
+        let Some(Command { body: Body::Run(a), .. }) = self.settings.actions.lookup(k.mods, &k.names()) else { return false };
+        let has = |f: fn(&egui::Event) -> bool| ctx.input(|i| i.events.iter().any(f));
+        let event = match a.name.as_str() {
+            "copy" if !has(|e| matches!(e, egui::Event::Copy)) => Some(egui::Event::Copy),
+            "paste" if !has(|e| matches!(e, egui::Event::Paste(_))) => clip::get(ctx).map(egui::Event::Paste),
+            "copy" | "paste" => None,
+            _ => return false,
+        };
+        ctx.input_mut(|i| i.events.extend(event));
+        true
     }
 
     fn shortcut(&mut self, ctx: &egui::Context, k: &KeyEv) -> bool {
