@@ -16,6 +16,7 @@ use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Handler, Hyperlink, Processor, Rgb, Timeout};
 use eframe::egui;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -24,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub type Term = alacritty_terminal::Term<Proxy>;
 
@@ -49,6 +50,71 @@ fn stay_in_history(t: &mut Term) {
     if t.grid().display_offset() > t.history_size() {
         t.scroll_display(Scroll::Bottom);
         t.scroll_display(Scroll::Top);
+    }
+}
+
+/// Where the user was in the history, for when a program wipes it only to print it again. Claude Code does
+/// that when something changes that has scrolled off the screen.
+struct Reading {
+    /// The lines at the top of the view.
+    lines: Vec<String>,
+    /// How far up that was, and where we put the view since.
+    offset: usize,
+    put: usize,
+    /// When the history was wiped.
+    wiped: Option<Instant>,
+}
+
+impl Reading {
+    /// How long a program may take to print everything again.
+    const PATIENCE: Duration = Duration::from_millis(500);
+    const LINES: usize = 6;
+
+    fn line(t: &Term, l: i32) -> String {
+        let row = &t.grid()[Line(l)];
+        let s: String = (0..t.columns()).map(|c| row[Column(c)].c).collect();
+        s.trim_end().into()
+    }
+
+    /// Before output is shown: take note of the view if the user has scrolled up.
+    fn before(old: Option<Self>, t: &Term) -> Option<Self> {
+        let offset = t.grid().display_offset();
+        // Still waiting, unless the user went elsewhere in the meantime
+        if let Some(r) = old.filter(|r| r.put == offset && r.wiped.is_some_and(|w| w.elapsed() < Self::PATIENCE)) {
+            return Some(r);
+        }
+        if offset == 0 || t.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let top = -(offset as i32);
+        let lines = (top..=t.bottommost_line().0).take(Self::LINES).map(|l| Self::line(t, l)).collect();
+        Some(Reading { lines, offset, put: offset, wiped: None })
+    }
+
+    /// After it was shown: go back there if the history was wiped. `None` when that is no longer needed.
+    fn after(mut self, t: &mut Term) -> Option<Self> {
+        if self.wiped.is_none() {
+            // Only a wipe gets there by itself, or switching to the other screen
+            if t.grid().display_offset() != 0 || t.mode().contains(TermMode::ALT_SCREEN) {
+                return None;
+            }
+            self.wiped = Some(Instant::now());
+            self.put = 0;
+        }
+        let history = t.history_size();
+        if history > 0 {
+            // More may have been added below, or some of it is different now. The nearest match is the place
+            let same = |o: usize| {
+                let at = |i: usize| -(o as i32) + i as i32;
+                (0..self.lines.len()).all(|i| at(i) <= t.bottommost_line().0 && Self::line(t, at(i)) == self.lines[i])
+            };
+            let near = (0..=2000).flat_map(|d| [self.offset.checked_add(d), self.offset.checked_sub(d)]);
+            let found = near.flatten().filter(|o| (1..=history).contains(o)).find(|o| same(*o));
+            self.put = found.unwrap_or(self.offset.min(history));
+            let now = t.grid().display_offset() as i32;
+            t.scroll_display(Scroll::Delta(self.put as i32 - now));
+        }
+        Some(self)
     }
 }
 
@@ -145,6 +211,8 @@ pub struct Saved {
 
 /// Lines of history that are kept, whatever `historySize` allows.
 const SAVED_HISTORY: usize = 10_000;
+/// Of how many of the last commands we remember how they ended.
+const KEPT_EXITS: usize = 10_000;
 
 /// The descriptors that go with a `State` whose program is still running.
 pub struct Fds {
@@ -776,11 +844,13 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
     let mut parser: Processor = Processor::new();
     let mut scanner = Scanner::default();
     let pty = file.as_raw_fd();
+    let reading: RefCell<Option<Reading>> = Default::default();
     let show = |parser: &mut Processor, scanner: &mut Scanner, data: &[u8]| {
         let found = scanner.scan(data);
         let (open, quiet) = (parser.sync_timeout().sync_timeout(), found.is_empty());
         {
             let mut t = term.lock();
+            let place = Reading::before(reading.take(), &t);
             let mut from = 0;
             for (end, found) in found {
                 parser.advance(&mut *t, &data[from..end]);
@@ -809,6 +879,7 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
             }
             parser.advance(&mut *t, &data[from..]);
             stay_in_history(&mut t);
+            reading.replace(place.and_then(|r| r.after(&mut t)));
         }
         // Nothing of an update shows until it is complete
         if !(quiet && open.is_some() && open == parser.sync_timeout().sync_timeout()) {
@@ -821,8 +892,10 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
     }
     let stop_sync = |parser: &mut Processor| {
         let mut t = term.lock();
+        let place = Reading::before(reading.take(), &t);
         parser.stop_sync(&mut *t);
         stay_in_history(&mut t);
+        reading.replace(place.and_then(|r| r.after(&mut t)));
     };
     let poll = |stop_fd: i32, timeout: i32| {
         let fd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
@@ -940,7 +1013,11 @@ fn handle_osc(osc: &[u8], term: &mut Term, shared: &Shared) {
                         Some(_) => Outcome::Failed,
                         None => Outcome::Unknown,
                     };
-                    shared.exits.lock().unwrap().insert(id, o);
+                    let mut exits = shared.exits.lock().unwrap();
+                    exits.insert(id, o);
+                    if exits.len() > 2 * KEPT_EXITS {
+                        exits.retain(|i, _| *i + KEPT_EXITS as u32 > id);
+                    }
                 }
                 _ => {}
             }
@@ -1596,6 +1673,44 @@ pub mod tests {
         see(&s, ".");
         let text = s.text().replace('\n', "");
         assert!(text.contains("E[?62;4;22cE[6;16;8tE[?1;0;256SE[?2;0;320;160SE[?9;1S"), "{text}");
+    }
+
+    #[test]
+    fn the_view_stays_when_everything_is_printed_again() {
+        let all = |from: u32, to: u32| format!("i={from}; while [ $i -le {to} ]; do echo line $i; i=$((i+1)); done");
+        for (how, more) in [("synced", 0), ("synced", 7), ("cut short", 7), ("in pieces", 0), ("in pieces", 7)] {
+            let on = if how == "in pieces" { "" } else { "\\033[?2026h" };
+            let off = ["", "\\033[?2026l"][(how == "synced") as usize];
+            let again = format!("printf \"{on}\\033[2J\\033[3J\\033[H\"; {}; printf \"{off}\"; echo over", all(1, 200 + more));
+            let s = run(&format!(
+                "sh -c '{}; read a; {again}; read a; {}; echo end; read a; printf \"\\033[2J\\033[3J\\033[H\"; echo gone; read a'",
+                all(1, 200),
+                all(300, 320)
+            ));
+            see(&s, "line 200");
+            let top = || {
+                let t = s.term.lock();
+                Reading::line(&t, -(t.grid().display_offset() as i32))
+            };
+            s.term.lock().scroll_display(Scroll::Delta(100));
+            let place = top();
+            assert!(place.starts_with("line "), "{place}");
+            s.write("\n");
+            see(&s, "over");
+            std::thread::sleep(Duration::from_millis(30));
+            // It is shown bit by bit, and the view follows
+            assert_eq!(top(), place, "{how}, {more} more");
+            // Going back to the bottom is the user's choice
+            s.term.lock().scroll_display(Scroll::Bottom);
+            s.write("\n");
+            see(&s, "end");
+            assert_eq!(s.term.lock().grid().display_offset(), 0);
+            // Nothing comes back after a plain clear
+            s.term.lock().scroll_display(Scroll::Delta(50));
+            s.write("\n");
+            see(&s, "gone");
+            assert_eq!(s.term.lock().grid().display_offset(), 0);
+        }
     }
 
     #[test]
