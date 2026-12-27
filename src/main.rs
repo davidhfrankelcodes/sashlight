@@ -29,6 +29,7 @@ mod sixel;
 mod snapshot;
 mod snippets;
 mod state;
+mod summon;
 mod sys;
 mod text;
 mod transfer;
@@ -37,6 +38,8 @@ mod tray;
 mod tree;
 #[cfg(test)]
 mod ui_tests;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use actions::Action;
 use app::Origin;
@@ -88,6 +91,7 @@ fn main() -> ExitCode {
         unsafe { std::env::remove_var(app::RESTORE_ENV) };
     }
     let settings = settings::Settings::load();
+    let mut quake_toggles = true;
 
     if !cli.actions.is_empty() && cli.actions.iter().all(|a| a.name == "saveSnippet") {
         // No window needed. Open ones notice the changed file
@@ -105,6 +109,22 @@ fn main() -> ExitCode {
         cli.actions.extend(Action::from_json(&serde_json::json!({ "action": "newTab", "startingDirectory": d })));
     }
 
+    if let Some(s) = cli.summon.take() {
+        match s.name.as_deref() {
+            Some(quake::NAME) => {
+                cli.quake = true;
+                quake_toggles = s.toggle;
+            }
+            n => match summon::run(&s) {
+                Ok(true) => return ExitCode::SUCCESS,
+                Ok(false) => cli.window = Some(n.unwrap_or("new").into()),
+                Err(e) => {
+                    eprintln!("sashlight: could not summon the window: {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+        }
+    }
     if cli.quake {
         cli.window = Some(quake::NAME.into());
     }
@@ -120,7 +140,7 @@ fn main() -> ExitCode {
     match ipc::resolve(&spec, &windows) {
         ipc::Target::Existing(w) => {
             if w.is_quake() {
-                return summon(&w, &cli);
+                return show_quake(&w, &cli, quake_toggles);
             }
             ipc::pass_token(&w, activate::given());
             let actions = if cli.actions.is_empty() { vec![Action::simple("newTab")] } else { cli.actions.clone() };
@@ -185,18 +205,20 @@ fn save_snippets(mut s: settings::Settings, actions: &[Action]) -> ExitCode {
 }
 
 /// Show or toggle a quake window that is already running.
-fn summon(w: &ipc::Window, cli: &cli::Cli) -> ExitCode {
+fn show_quake(w: &ipc::Window, cli: &cli::Cli, may_hide: bool) -> ExitCode {
     // With something to run, the window should end up visible
-    let toggle = cli.quake && cli.actions.is_empty();
+    let bare = cli.quake && cli.actions.is_empty();
+    let toggle = bare && may_hide;
     ipc::pass_token(w, activate::given());
     let mut r = Ok(());
-    if !toggle {
+    if !bare {
         let actions = if cli.actions.is_empty() { vec![Action::simple("newTab")] } else { cli.actions.clone() };
         r = ipc::send(w, &actions).map_err(|e| e.to_string());
     }
     let r = r.and_then(|()| match w.pid() {
         Some(pid) if quake::on_hyprland() => quake::show(if toggle { quake::Show::Toggle } else { quake::Show::On }, pid),
         _ if toggle => ipc::send(w, &[Action::simple("quakeMode")]).map_err(|e| e.to_string()),
+        _ if bare => ipc::show(w).map_err(|e| e.to_string()),
         _ => Ok(()),
     });
     match r {

@@ -2,21 +2,79 @@
 //! is using gets a token from the compositor and passes it on, and a window can trade that in.
 //! winit only does this for windows that are new.
 
+use std::os::fd::AsRawFd;
+use std::time::{Duration, Instant};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
-use wayland_client::protocol::{wl_registry, wl_surface::WlSurface};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, backend};
+use wayland_client::protocol::{wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_registry, wl_surface::WlSurface};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, backend, delegate_noop};
+use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::{self, XdgActivationV1},
 };
+use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
+use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
+use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 /// The token this process was started with, by a launcher or a keyboard shortcut.
 pub fn given() -> Option<String> {
     ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].iter().find_map(|k| std::env::var(k).ok()).filter(|t| !t.is_empty())
+}
+
+/// A token for when nobody gave us one, as with GNOME's own shortcuts. New windows do get the focus,
+/// so open one that can't be seen, and get a token as the window that has the focus. It closes with the
+/// connection. GNOME wants it to be there still when the token is used.
+pub fn borrow() -> Option<(String, Connection)> {
+    let until = Instant::now() + Duration::from_millis(700);
+    let conn = Connection::connect_to_env().ok()?;
+    let (globals, mut queue) = registry_queue_init::<Heard>(&conn).ok()?;
+    let q = queue.handle();
+    let protocol: XdgActivationV1 = globals.bind(&q, 1..=1, ()).ok()?;
+    let compositor: WlCompositor = globals.bind(&q, 1..=4, ()).ok()?;
+    let shell: XdgWmBase = globals.bind(&q, 1..=1, ()).ok()?;
+    let pixels: WpSinglePixelBufferManagerV1 = globals.bind(&q, 1..=1, ()).ok()?;
+    let seat: WlSeat = globals.bind(&q, 1..=5, ()).ok()?;
+    let mut heard = Heard::default();
+
+    let surface = compositor.create_surface(&q, ());
+    let xdg = shell.get_xdg_surface(&surface, &q, ());
+    let top = xdg.get_toplevel(&q, ());
+    top.set_app_id("sashlight".into());
+    surface.commit();
+    wait(&conn, &mut queue, &mut heard, until, |h| h.configured)?;
+    let nothing = pixels.create_u32_rgba_buffer(0, 0, 0, 0, &q, ());
+    surface.attach(Some(&nothing), 0, 0);
+    surface.commit();
+    wait(&conn, &mut queue, &mut heard, until, |h| h.serial.is_some())?;
+
+    let token = protocol.get_activation_token(&q, ());
+    token.set_surface(&surface);
+    token.set_serial(heard.serial?, &seat);
+    token.commit();
+    wait(&conn, &mut queue, &mut heard, until, |h| h.token.is_some())?;
+    heard.token.filter(|t| !t.is_empty()).map(|t| (t, conn))
+}
+
+/// Listen until something has happened. `None` if that takes too long.
+fn wait(conn: &Connection, queue: &mut EventQueue<Heard>, h: &mut Heard, until: Instant, done: impl Fn(&Heard) -> bool) -> Option<()> {
+    loop {
+        queue.dispatch_pending(h).ok()?;
+        if done(h) {
+            return Some(());
+        }
+        conn.flush().ok()?;
+        let Some(read) = conn.prepare_read() else { continue };
+        let left = until.checked_duration_since(Instant::now())?;
+        let mut fd = libc::pollfd { fd: read.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // Safe: it is one valid entry
+        if unsafe { libc::poll(&mut fd, 1, left.as_millis() as i32 + 1) } > 0 {
+            read.read().ok()?;
+        }
+    }
 }
 
 pub struct Activator {
@@ -37,6 +95,8 @@ struct Heard {
     /// own to itself.
     serial: Option<u32>,
     token: Option<String>,
+    /// The window to borrow a token with may be drawn.
+    configured: bool,
 }
 
 impl Activator {
@@ -145,3 +205,28 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Heard {
 impl Dispatch<XdgActivationV1, ()> for Heard {
     fn event(_: &mut Self, _: &XdgActivationV1, _: xdg_activation_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
+impl Dispatch<XdgWmBase, ()> for Heard {
+    fn event(_: &mut Self, shell: &XdgWmBase, e: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_wm_base::Event::Ping { serial } = e {
+            shell.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for Heard {
+    fn event(h: &mut Self, s: &XdgSurface, e: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_surface::Event::Configure { serial } = e {
+            s.ack_configure(serial);
+            h.configured = true;
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, ()> for Heard {
+    fn event(_: &mut Self, _: &XdgToplevel, _: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+delegate_noop!(Heard: ignore WlCompositor);
+delegate_noop!(Heard: ignore WlSurface);
+delegate_noop!(Heard: ignore WlBuffer);
+delegate_noop!(Heard: ignore WpSinglePixelBufferManagerV1);

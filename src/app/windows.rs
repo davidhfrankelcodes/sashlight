@@ -174,6 +174,10 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 self.take_focus(ctx);
             }
+            #[cfg(target_os = "linux")]
+            ipc::Message::Summon(s) => self.come_or_go(ctx, s.toggle),
+            #[cfg(target_os = "macos")]
+            ipc::Message::Summon(s) => crate::mac::summon(s),
             ipc::Message::Offer(pid) => self.offered = Some((pid, Instant::now())),
             ipc::Message::Claim(pid) => {
                 let Some((tab, _)) = self.offer.take() else { return };
@@ -230,12 +234,56 @@ impl App {
         }
     }
 
-    fn key(&self) -> Option<u32> {
+    pub fn key(&self) -> Option<u32> {
         self.server.as_ref().map(|s| s.key)
     }
 
     pub(super) fn is_quake(&self) -> bool {
         self.server.as_ref().is_some_and(|s| s.name == quake::NAME)
+    }
+
+    /// Come to the front. If `toggle` is set and this window is there already, get out of the way.
+    fn come_or_go(&mut self, ctx: &egui::Context, toggle: bool) {
+        // The shortcut that got us here may have taken the focus
+        let just_lost = self.lost_focus.is_some_and(|t| t.elapsed() < GRAB_TIME);
+        let hide = toggle && ctx.input(|i| (i.focused || just_lost) && i.viewport().minimized != Some(true));
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(hide));
+        if hide {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.token.is_none() && self.activator.is_some() && !ctx.input(|i| i.raw.focused) {
+            let (inbox, ctx) = (self.server.as_ref().map(|s| s.inbox.clone()), ctx.clone());
+            std::thread::spawn(move || {
+                let (token, window) = crate::activate::borrow().unzip();
+                let list = token.map(ipc::Message::Token).into_iter().chain([ipc::Message::Show]);
+                if let Some(i) = inbox {
+                    i.lock().unwrap().extend(list);
+                }
+                ctx.request_repaint();
+                // A minimized window can take a while to notice
+                std::thread::sleep(Duration::from_millis(800));
+                drop(window);
+            });
+            return;
+        }
+        self.take_focus(ctx);
+    }
+
+    /// `globalSummon`, from a key or the command palette in this window.
+    pub(super) fn summon(&mut self, a: &Action) {
+        let s = match crate::summon::Summon::from_action(a) {
+            Ok(s) => s,
+            Err(e) => return self.toast(e),
+        };
+        #[cfg(target_os = "macos")]
+        crate::mac::summon(s);
+        #[cfg(target_os = "linux")]
+        {
+            // The other window may need it to get the focus from us
+            let token = self.activator.as_mut().and_then(|a| a.request()).map(|t| ("XDG_ACTIVATION_TOKEN", t));
+            self.start(&s.to_args(), token.as_slice());
+        }
     }
 
     /// Show or hide the quake window, which may be this one.
@@ -244,14 +292,7 @@ impl App {
             return;
         }
         if self.is_quake() && !quake::on_hyprland() {
-            // The shortcut that got us here may have taken the focus
-            let just_lost = self.lost_focus.is_some_and(|t| t.elapsed() < GRAB_TIME);
-            let shown = ctx.input(|i| (i.focused || just_lost) && i.viewport().minimized != Some(true));
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(shown));
-            if !shown {
-                self.take_focus(ctx);
-            }
-            return;
+            return self.come_or_go(ctx, true);
         }
         match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--quake").spawn()) {
             Ok(mut child) => {
@@ -270,9 +311,19 @@ impl App {
 
     /// Something new is here for the user to see.
     fn come_forward(&mut self, ctx: &egui::Context) {
-        if self.settings.globals.minimize_to_notification_area {
-            crate::tray::unhide();
+        // Asking for the focus isn't enough there when the app is hidden
+        #[cfg(target_os = "macos")]
+        if let Some(s) = &self.server {
+            use crate::summon::{Desktop, Monitor, Summon};
+            return crate::mac::summon(Summon {
+                name: Some(s.id.to_string()),
+                desktop: Desktop::Any,
+                monitor: Monitor::Any,
+                toggle: false,
+            });
         }
+        crate::tray::unhide();
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         self.take_focus(ctx);
     }
 
@@ -289,6 +340,14 @@ impl App {
     pub(super) fn minimize(&self, ctx: &egui::Context) {
         if !(self.settings.globals.minimize_to_notification_area && crate::tray::hide()) {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+    }
+
+    /// Take the keys for `globalSummon` everywhere, not just in our windows.
+    #[cfg(target_os = "macos")]
+    pub(super) fn apply_global_keys(&mut self, ctx: &egui::Context) {
+        if let Err(e) = crate::mac::hotkeys::set(ctx, self.settings.actions.summons()) {
+            self.toast(e);
         }
     }
 

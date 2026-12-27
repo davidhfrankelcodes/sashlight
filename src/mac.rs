@@ -3,13 +3,14 @@
 use crate::cli::{self, Cli};
 use crate::input::{Bridge, Wrapper};
 use crate::settings::Settings;
+use crate::summon::{Desktop, Monitor, Summon};
 use crate::transfer::Package;
-use crate::{Action, Adopted, app::App};
+use crate::{Action, Adopted, app::App, ipc};
 use eframe::egui;
 use eframe::{EframeWinitApplication, UserEvent};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_foundation::{NSDictionary, NSNumber, NSUserDefaults, ns_string};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSUserDefaults, ns_string};
 use serde_json::{Value, json};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
@@ -70,6 +71,98 @@ pub fn open(r: Request) {
     REQUESTS.with_borrow_mut(|q| q.push(r));
 }
 
+thread_local!(static SUMMONS: RefCell<Vec<Summon>> = const { RefCell::new(vec![]) });
+
+/// Bring a window to the front soon, or put it away. Also only from that thread.
+pub fn summon(s: Summon) {
+    SUMMONS.with_borrow_mut(|q| q.push(s));
+}
+
+fn ns_app() -> Retained<AnyObject> {
+    // Safe: that is what the method returns
+    unsafe { objc2::msg_send![objc2::class!(NSApplication), sharedApplication] }
+}
+
+/// Where a window goes when it moves between screens: as far from the top left corner, if it fits.
+/// Up is where numbers are larger.
+fn carried(w: NSRect, from: NSRect, to: NSRect) -> NSPoint {
+    let right = to.origin.x + to.size.width - w.size.width;
+    let x = (w.origin.x - from.origin.x + to.origin.x).min(right).max(to.origin.x);
+    let down = from.origin.y + from.size.height - w.origin.y - w.size.height;
+    let highest = to.origin.y + to.size.height - w.size.height;
+    NSPoint::new(x, (highest - down).max(to.origin.y).min(highest))
+}
+
+fn has(r: NSRect, p: NSPoint) -> bool {
+    p.x >= r.origin.x && p.x < r.origin.x + r.size.width && p.y >= r.origin.y && p.y < r.origin.y + r.size.height
+}
+
+/// Put a window on the screen that is asked for.
+fn change_screen(w: &AnyObject, m: Monitor) {
+    use objc2::{class, msg_send};
+    // Safe: these are the types of those methods, and this is the main thread
+    unsafe {
+        let screens: Retained<NSArray<AnyObject>> = msg_send![class!(NSScreen), screens];
+        let to: Option<Retained<AnyObject>> = match m {
+            Monitor::Any => None,
+            // The one with the window that has the keyboard
+            Monitor::ToCurrent => msg_send![class!(NSScreen), mainScreen],
+            Monitor::ToMouse => {
+                let p: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+                screens.iter().find(|s| has(msg_send![&**s, frame], p))
+            }
+        };
+        let frame: NSRect = msg_send![w, frame];
+        let middle = NSPoint::new(frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
+        let from = screens.iter().find(|s| has(msg_send![&**s, frame], middle));
+        let Some(to) = to.filter(|t| from.as_ref().is_none_or(|f| !std::ptr::eq(&**f, &**t))) else { return };
+        let room: NSRect = msg_send![&*to, visibleFrame];
+        let old: NSRect = from.map_or(room, |f| msg_send![&*f, visibleFrame]);
+        let _: () = msg_send![w, setFrameOrigin: carried(frame, old, room)];
+    }
+}
+
+/// Bring a window to the front. If `s` says so and it is there already, put it away. `others` tells
+/// whether more windows can be seen.
+fn come_or_go(w: &AnyObject, s: &Summon, others: bool) {
+    use objc2::msg_send;
+    const MOVES_TO_ACTIVE_SPACE: usize = 1 << 1;
+    const FULL_SCREEN: usize = 1 << 14;
+    let app = ns_app();
+    let nobody = std::ptr::null::<AnyObject>();
+    // Safe: these are the types of those methods, and this is the main thread
+    unsafe {
+        let (active, key): (bool, bool) = (msg_send![&*app, isActive], msg_send![w, isKeyWindow]);
+        if s.toggle && active && key {
+            if others {
+                let _: () = msg_send![w, miniaturize: nobody];
+            } else {
+                // The app that was in use before gets the keyboard back
+                let _: () = msg_send![&*app, hide: nobody];
+            }
+            return;
+        }
+        let style: usize = msg_send![w, styleMask];
+        let fetch = s.desktop != Desktop::Any && style & FULL_SCREEN == 0;
+        let behavior: usize = msg_send![w, collectionBehavior];
+        if fetch {
+            let _: () = msg_send![w, setCollectionBehavior: behavior | MOVES_TO_ACTIVE_SPACE];
+        }
+        tray::unhide();
+        if msg_send![w, isMiniaturized] {
+            let _: () = msg_send![w, deminiaturize: nobody];
+        }
+        if style & FULL_SCREEN == 0 {
+            change_screen(w, s.monitor);
+        }
+        let _: () = msg_send![&*app, activateIgnoringOtherApps: true];
+        let _: () = msg_send![w, makeKeyAndOrderFront: nobody];
+        if fetch {
+            let _: () = msg_send![w, setCollectionBehavior: behavior];
+        }
+    }
+}
+
 /// What another Sashlight was started with, for the one that has the windows.
 pub fn describe(args: &[String], cwd: Option<&str>, actions: &[Action], name: &str) -> Value {
     json!({ "args": args, "cwd": cwd, "name": name, "actions": actions.iter().map(Action::to_json).collect::<Vec<_>>() })
@@ -119,6 +212,8 @@ struct Window {
     app: Wrapper<EframeWinitApplication<'static>>,
     contents: Rc<Cell<Option<(egui::ViewportBuilder, crate::Create)>>>,
     id: Rc<Cell<Option<WindowId>>>,
+    /// As in `ipc::Window`.
+    key: Rc<Cell<Option<u32>>>,
     ended: Rc<Cell<bool>>,
     gl: Rc<OnceCell<Retained<AnyObject>>>,
     /// When it wants to be woken.
@@ -134,6 +229,7 @@ impl Window {
         let create: Rc<Cell<Option<crate::Create>>> = Default::default();
         let (id, ended): (Rc<Cell<_>>, Rc<Cell<_>>) = Default::default();
         let gl: Rc<OnceCell<_>> = Default::default();
+        let key: Rc<Cell<Option<u32>>> = Default::default();
         let mut options = crate::options(egui::ViewportBuilder::default().with_icon(icon.clone()));
         options.window_builder = Some(Box::new({
             let (contents, create, icon) = (contents.clone(), create.clone(), icon.clone());
@@ -144,28 +240,35 @@ impl Window {
             }
         }));
         let creator = {
-            let (bridge, id, ended, gl) = (bridge.clone(), id.clone(), ended.clone(), gl.clone());
+            let (bridge, id, ended, gl, key) = (bridge.clone(), id.clone(), ended.clone(), gl.clone(), key.clone());
             move |cc: &eframe::CreationContext<'_>| {
                 id.set(window_id(cc));
                 if let Some(c) = current_gl() {
                     let _ = gl.set(c);
                 }
                 let app = create.take().expect("the window was built first")(cc, bridge)?;
+                key.set(app.key());
                 Ok(Box::new(Hosted(app, ended)) as Box<dyn eframe::App>)
             }
         };
         let inner = eframe::create_native("sashlight", options, Box::new(creator), event_loop);
-        Window { app: Wrapper { inner, bridge, mods: Default::default() }, contents, id, ended, gl, flow: ControlFlow::Wait }
+        Window { app: Wrapper { inner, bridge, mods: Default::default() }, contents, id, key, ended, gl, flow: ControlFlow::Wait }
+    }
+
+    /// The `NSWindow`.
+    fn ns(&self) -> Option<&AnyObject> {
+        // Safe: that is what winit's ids are, and it lives as long as this does
+        self.id.get().filter(|_| !self.ended.get()).map(|id| unsafe { &*(u64::from(id) as *const AnyObject) })
     }
 
     /// egui doesn't ask macOS whether a window is still minimized, and draws nothing until it knows.
     fn notice_restored(&self) {
-        let (Some(id), Some(ctx)) = (self.id.get(), self.app.bridge.ctx.lock().unwrap().clone()) else { return };
+        let (Some(w), Some(ctx)) = (self.ns(), self.app.bridge.ctx.lock().unwrap().clone()) else { return };
         if ctx.input(|i| i.viewport().minimized) != Some(true) {
             return;
         }
-        // Safe: winit has just told us about this window, whose address this is
-        let there: bool = unsafe { objc2::msg_send![&*(u64::from(id) as *const AnyObject), isMiniaturized] };
+        // Safe: that is what the method returns
+        let there: bool = unsafe { objc2::msg_send![w, isMiniaturized] };
         if !there {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         }
@@ -217,6 +320,9 @@ impl Host {
         loop {
             // One that is asked anything after this would end the whole event loop
             self.windows.retain(|w| !w.ended.get());
+            for s in SUMMONS.take() {
+                self.summon(&s);
+            }
             let asked = REQUESTS.take();
             if asked.is_empty() {
                 break;
@@ -236,7 +342,29 @@ impl Host {
         el.set_control_flow(next.min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
+    fn summon(&self, s: &Summon) {
+        let mine = |w: &ipc::Window| self.windows.iter().find(|m| m.key.get() == w.key()).and_then(Window::ns);
+        let mut all = ipc::windows();
+        all.retain(|w| mine(w).is_some());
+        // Safe: these are the types of those methods, and this is the main thread
+        let minimized = |w: &AnyObject| unsafe { objc2::msg_send![w, isMiniaturized] };
+        let here = |w: &ipc::Window| mine(w).is_some_and(|n| unsafe { objc2::msg_send![n, isOnActiveSpace] } || minimized(n));
+        if let Some(w) = s.choose(&all, here).and_then(mine) {
+            let others = self.windows.iter().filter_map(Window::ns).any(|o| !std::ptr::eq(o, w) && !minimized(o));
+            come_or_go(w, s, others);
+        } else if s.name.as_deref() == Some(crate::quake::NAME) {
+            eprintln!("sashlight: quake mode isn't available on macOS yet");
+        } else {
+            // One that was asked for by number isn't called that
+            let name = s.name.clone().filter(|n| n.parse::<i64>().is_err()).unwrap_or_default();
+            open(Request { name, from_outside: true, ..Default::default() });
+        }
+    }
+
     fn open(&mut self, el: &ActiveEventLoop, r: Request) {
+        if r.from_outside {
+            tray::unhide();
+        }
         let Some(mut w) = self.supply.pop() else {
             eprintln!("sashlight: too many windows were opened. Quit and start again to open more");
             return;
@@ -352,5 +480,225 @@ pub mod tray {
     pub fn hide() -> bool {
         false
     }
-    pub fn unhide() {}
+    /// Undo what `globalSummon` or Cmd+H did. Until then no window can take the focus.
+    pub fn unhide() {
+        let app = super::ns_app();
+        // Safe: these are the types of those methods, and windows are on the main thread
+        unsafe {
+            if objc2::msg_send![&*app, isHidden] {
+                let _: () = objc2::msg_send![&*app, unhide: std::ptr::null::<super::AnyObject>()];
+            }
+        }
+    }
+}
+
+/// Keys that work in every app, as long as we run. Carbon is old, but still the only way that needs
+/// no permission from the user.
+pub mod hotkeys {
+    use super::*;
+    use crate::actions::{Chord, Mods};
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Id {
+        signature: u32,
+        id: u32,
+    }
+    #[repr(C)]
+    struct Kind {
+        class: u32,
+        kind: u32,
+    }
+    type Ref = *mut c_void;
+
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        fn GetApplicationEventTarget() -> Ref;
+        fn RegisterEventHotKey(code: u32, mods: u32, id: Id, target: Ref, options: u32, out: *mut Ref) -> i32;
+        fn UnregisterEventHotKey(key: Ref) -> i32;
+        fn InstallEventHandler(
+            target: Ref,
+            handler: extern "C" fn(Ref, Ref, *mut c_void) -> i32,
+            count: usize,
+            kinds: *const Kind,
+            data: *mut c_void,
+            out: *mut Ref,
+        ) -> i32;
+        fn GetEventParameter(e: Ref, name: u32, kind: u32, actual: *mut u32, size: usize, used: *mut usize, out: *mut c_void) -> i32;
+    }
+
+    const fn code(s: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*s)
+    }
+
+    #[derive(Default)]
+    struct Keys {
+        wanted: Vec<(Chord, Summon)>,
+        /// By position in `wanted`.
+        taken: Vec<(usize, Ref)>,
+        listening: bool,
+        ctx: Option<egui::Context>,
+    }
+    thread_local!(static KEYS: RefCell<Keys> = RefCell::default());
+
+    /// Have these keys and no others. Every window asks for the same.
+    pub fn set(ctx: &egui::Context, wanted: Vec<(Chord, Summon)>) -> Result<(), String> {
+        if cfg!(test) {
+            return Ok(());
+        }
+        KEYS.with_borrow_mut(|k| {
+            k.ctx = Some(ctx.clone());
+            if k.wanted == wanted {
+                return Ok(());
+            }
+            for (_, r) in k.taken.drain(..) {
+                // Safe: it was registered below, and is forgotten now
+                unsafe { UnregisterEventHotKey(r) };
+            }
+            k.wanted = wanted;
+            // Safe: the types are those of Carbon's headers, and this is the main thread
+            let target = unsafe { GetApplicationEventTarget() };
+            if !k.listening {
+                let kind = Kind { class: code(b"keyb"), kind: 5 };
+                k.listening = unsafe { InstallEventHandler(target, pressed, 1, &kind, null_mut(), null_mut()) } == 0;
+            }
+            let mut refused = vec![];
+            for (i, (c, _)) in k.wanted.iter().enumerate() {
+                let mut r = null_mut();
+                let id = Id { signature: code(b"Sash"), id: i as u32 };
+                match key_code(&c.key) {
+                    Some(n) if unsafe { RegisterEventHotKey(n, modifiers(c.mods), id, target, 0, &mut r) } == 0 => k.taken.push((i, r)),
+                    _ => refused.push(c.display()),
+                }
+            }
+            if refused.is_empty() { Ok(()) } else { Err(format!("macOS doesn't allow this key everywhere: {}", refused.join(", "))) }
+        })
+    }
+
+    extern "C" fn pressed(_: Ref, event: Ref, _: *mut c_void) -> i32 {
+        let mut id = Id::default();
+        // Safe: there is room for what is asked for
+        let r = unsafe {
+            GetEventParameter(
+                event,
+                code(b"----"),
+                code(b"hkid"),
+                null::<u32>() as *mut u32,
+                size_of::<Id>(),
+                null_mut(),
+                (&raw mut id).cast(),
+            )
+        };
+        if r == 0 {
+            KEYS.with_borrow(|k| {
+                if let (Some((_, s)), Some(ctx)) = (k.wanted.get(id.id as usize), &k.ctx) {
+                    summon(s.clone());
+                    // The host looks at it after the next event, so make one
+                    ctx.request_repaint();
+                }
+            });
+        }
+        0
+    }
+
+    fn modifiers(m: Mods) -> u32 {
+        [(m.win, 8), (m.shift, 9), (m.alt, 11), (m.ctrl, 12)].iter().filter(|(on, _)| *on).map(|(_, bit)| 1 << bit).sum()
+    }
+
+    /// The number of a key, which is its place on the keyboard. Letters are taken to be where they are in the US.
+    fn key_code(key: &str) -> Option<u32> {
+        const PLACES: &str = "a s d f h g z x c v § b q w e r y t 1 2 3 4 6 5 plus 9 7 minus 8 0 ] o u [ i p enter l j ' k ; \\ , / n m . tab space ` backspace";
+        const OTHERS: [(&str, u32); 46] = [
+            ("escape", 53),
+            ("f1", 122),
+            ("f2", 120),
+            ("f3", 99),
+            ("f4", 118),
+            ("f5", 96),
+            ("f6", 97),
+            ("f7", 98),
+            ("f8", 100),
+            ("f9", 101),
+            ("f10", 109),
+            ("f11", 103),
+            ("f12", 111),
+            ("f13", 105),
+            ("f14", 107),
+            ("f15", 113),
+            ("f16", 106),
+            ("f17", 64),
+            ("f18", 79),
+            ("f19", 80),
+            ("f20", 90),
+            ("insert", 114),
+            ("home", 115),
+            ("pgup", 116),
+            ("delete", 117),
+            ("end", 119),
+            ("pgdn", 121),
+            ("left", 123),
+            ("right", 124),
+            ("down", 125),
+            ("up", 126),
+            ("numpad_decimal", 65),
+            ("numpad_multiply", 67),
+            ("numpad_plus", 69),
+            ("numpad_divide", 75),
+            ("numpad_enter", 76),
+            ("numpad_minus", 78),
+            ("numpad_0", 82),
+            ("numpad_1", 83),
+            ("numpad_2", 84),
+            ("numpad_3", 85),
+            ("numpad_4", 86),
+            ("numpad_5", 87),
+            ("numpad_6", 88),
+            ("numpad_7", 89),
+            ("numpad_8", 91),
+        ];
+        if key == "numpad_9" {
+            return Some(92);
+        }
+        let place = PLACES.split(' ').position(|k| k == key).map(|i| i as u32);
+        place.or_else(|| OTHERS.iter().find(|(k, _)| *k == key).map(|(_, n)| *n))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn keys_are_where_apple_put_them() {
+            // From Carbon's Events.h
+            for (k, n) in
+                [("a", 0), ("b", 11), ("6", 22), ("5", 23), ("plus", 24), ("0", 29), ("enter", 36), ("\\", 42), ("tab", 48), ("`", 50)]
+            {
+                assert_eq!(key_code(k), Some(n), "{k}");
+            }
+            assert_eq!(key_code("backspace"), Some(51));
+            assert_eq!(key_code("menu"), None);
+            assert_eq!(modifiers(Chord::parse("cmd+alt+a").unwrap().mods), 0x900);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2_foundation::NSSize;
+
+    #[test]
+    fn windows_keep_their_place_on_another_screen() {
+        let r = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let (big, small) = (r(0.0, 0.0, 1920.0, 1080.0), r(1920.0, 100.0, 1280.0, 720.0));
+        // 100 from the left and 50 from the top on both
+        assert_eq!(carried(r(100.0, 430.0, 800.0, 600.0), big, small), NSPoint::new(2020.0, 170.0));
+        // It doesn't go below the bottom
+        assert_eq!(carried(r(100.0, 0.0, 800.0, 600.0), big, small), NSPoint::new(2020.0, 100.0));
+        // Too large: the top stays in reach
+        assert_eq!(carried(r(100.0, 30.0, 1700.0, 1000.0), big, small), NSPoint::new(1920.0, -180.0));
+        assert!(has(big, NSPoint::new(0.0, 0.0)) && !has(big, NSPoint::new(1920.0, 5.0)));
+    }
 }

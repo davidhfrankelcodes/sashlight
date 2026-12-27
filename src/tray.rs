@@ -179,22 +179,21 @@ fn show(w: &ipc::Window, token: Option<String>) {
     }
 }
 
-/// Lua that takes a window out of hiding, to the workspace in front of the user.
-fn show_script(pid: u32, focus: bool) -> String {
-    let mut s = format!(
+/// Lua that takes a window out of hiding, to the workspace in front of the user, and gives it the focus.
+/// With `always`, also if it wasn't hidden.
+fn show_script(pid: u32, always: bool) -> String {
+    format!(
         r#"
-local here = hl.get_active_workspace()
+local here, found = hl.get_active_workspace(), {always}
 for _, w in ipairs(hl.get_windows()) do
   if here and w.pid == {pid} and w.workspace and w.workspace.name == "{WORKSPACE}" then
     hl.dispatch(hl.dsp.window.move({{ window = "pid:{pid}", workspace = here.addressable_name, follow = false }}))
+    found = true
   end
 end
+if found then hl.dispatch(hl.dsp.focus({{ window = "pid:{pid}" }})) end
 "#
-    );
-    if focus {
-        s += &format!("hl.dispatch(hl.dsp.focus({{ window = \"pid:{pid}\" }}))\n");
-    }
-    s
+    )
 }
 
 /// Hide this window until it is chosen from the icon. False if it couldn't come back from there.
@@ -258,7 +257,8 @@ mod tests {
 
     #[test]
     fn only_a_hidden_window_is_moved() {
-        assert!(show_script(42, true).contains("w.pid == 42") && show_script(42, true).contains("dsp.focus"));
-        assert!(!show_script(42, false).contains("dsp.focus"));
+        let [always, hidden] = [true, false].map(|a| show_script(42, a));
+        assert!(always.contains("w.pid == 42") && always.contains("found = hl.get_active_workspace(), true"));
+        assert!(hidden.contains("found = hl.get_active_workspace(), false"));
     }
 }

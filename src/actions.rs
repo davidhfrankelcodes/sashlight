@@ -28,6 +28,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("find", "Find"),
     ("findMatch", "Find next search match"),
     ("focusPane", "Focus pane"),
+    ("globalSummon", "Summon a window"),
     ("identifyWindow", "Identify window"),
     ("markMode", "Toggle mark mode"),
     ("moveFocus", "Move focus"),
@@ -142,7 +143,11 @@ impl Action {
                 return Err("\"matchMode\" is either \"none\" or \"all\"".into());
             }
         }
-        Ok(Action { name, args })
+        let a = Action { name, args };
+        if a.name == "globalSummon" {
+            crate::summon::Summon::from_action(&a)?;
+        }
+        Ok(a)
     }
     pub fn to_json(&self) -> Value {
         if self.args.is_empty() {
@@ -401,6 +406,25 @@ pub struct ActionMap {
 impl ActionMap {
     pub fn lookup(&self, mods: Mods, keys: &[String]) -> Option<&Command> {
         self.bindings.iter().rev().find(|(c, _)| c.mods == mods && keys.contains(&c.key)).and_then(|(_, c)| c.as_ref())
+    }
+    /// The keys of `globalSummon`.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn summons(&self) -> Vec<(Chord, crate::summon::Summon)> {
+        let mut seen: Vec<&Chord> = vec![];
+        let mut out = vec![];
+        // The last one for a key is the one that counts
+        for (c, command) in self.bindings.iter().rev().filter(|(c, _)| c.mods != Mods::default() || c.key.len() > 1) {
+            if seen.contains(&c) {
+                continue;
+            }
+            seen.push(c);
+            if let Some(Body::Run(a)) = command.as_ref().map(|c| &c.body)
+                && a.name == "globalSummon"
+            {
+                out.extend(crate::summon::Summon::from_action(a).map(|s| (c.clone(), s)));
+            }
+        }
+        out
     }
     pub fn chords_for(&self, id: &str) -> Vec<&Chord> {
         let live =
@@ -662,6 +686,22 @@ mod tests {
         assert!(s.actions.commands.len() > 80);
         assert!(s.actions.commands.iter().all(|c| !c.name.is_empty()));
         assert_eq!(s.actions.chord_text(&Action::simple("find")), "Ctrl+Shift+F");
+    }
+
+    #[test]
+    fn keys_for_everywhere() {
+        let user = json!({ "actions": [
+            { "command": "globalSummon", "keys": "ctrl+f1" },
+            { "command": { "action": "globalSummon", "name": "work", "monitor": "any" }, "keys": ["win+shift+w", "f9"] },
+            { "command": { "action": "globalSummon", "desktop": "mars" }, "keys": "ctrl+f2" },
+            { "command": "paste", "keys": "ctrl+f1" },
+        ] });
+        let mut warnings = vec![];
+        let m = build(&json!({}), std::iter::empty(), &user, &[], &[], &mut warnings);
+        let mut got: Vec<_> = m.summons().iter().map(|(c, s)| (c.to_setting(), s.name.clone())).collect();
+        got.sort();
+        assert_eq!(got, [("f9".into(), Some("work".into())), ("win+shift+w".into(), Some("work".to_string()))]);
+        assert!(warnings.len() == 1 && warnings[0].contains("onCurrent"), "{warnings:?}");
     }
 
     #[test]

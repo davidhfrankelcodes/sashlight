@@ -149,6 +149,38 @@ The usual shortcuts work next to the ones from
 Windows Terminal, such as Cmd+C, Cmd+V, Cmd+T, Cmd+W and Cmd+comma. In `settings.json`, write Cmd
 as `win` or `cmd`. Quake mode and the tray icon are missing.
 
+## Summoning a window
+
+`sashlight --summon` brings the window you used last to the front, on the workspace and monitor
+you're on. If it has the focus already, it puts it away. Bind it to a key in your desktop's settings.
+In Hyprland's `hyprland.lua`:
+
+```lua
+hl.bind("SUPER + grave", hl.dsp.exec_cmd("sashlight --summon"))
+```
+
+It takes what `globalSummon` does in Windows Terminal:
+
+| Option | `globalSummon` | |
+| --- | --- | --- |
+| `-w <name>` | `name` | One window by its name or number. It opens if it isn't there |
+| `--desktop <which>` | `desktop` | `any` goes to the workspace the window is on, `toCurrent` (the default) brings it to yours, and `onCurrent` only looks for one on yours, or else opens one |
+| `--monitor <which>` | `monitor` | `toMouse` (the default), `toCurrent` for the one with the focus, or `any` to leave it where it is |
+| `--no-toggle` | `toggleVisibility: false` | Never put the window away |
+
+As an action in `settings.json`, `globalSummon` works from the command palette and with keys. On Linux
+those keys only work inside Sashlight, so have your desktop run `sashlight --summon` for the rest. On
+macOS they work everywhere as long as Sashlight runs:
+
+```json
+{ "command": { "action": "globalSummon", "name": "work" }, "keys": "ctrl+alt+w" }
+```
+
+`dropdownDuration` does nothing, as windows don't slide in. On Hyprland, a window that is put away goes
+to the hidden workspace that the tray icon also uses. On Wayland desktops other than Hyprland, windows
+can't be moved between workspaces or monitors, so your desktop decides whether to go to the window or
+to fetch it. Tested on Hyprland, GNOME, KDE Plasma, Xfce, Cinnamon and macOS.
+
 ## Quake mode
 
 `sashlight --quake` drops a terminal down over the top half of the screen you're on, and hides it
@@ -264,8 +296,6 @@ Images scroll with the text and grow and shrink with the font. They move along w
 aren't saved: when a window comes back with its text, there is empty space where they were.
 
 ## Not the same as Windows Terminal
-
-Missing so far: `globalSummon` for windows other than the quake one.
 
 Different on Linux: blur behind a translucent window comes from your compositor;
 Wayland doesn't let a window place itself or, outside of the compositor's own menus, stay on top; each window is its own process.

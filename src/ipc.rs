@@ -2,6 +2,7 @@
 //! Each window is a process that owns a socket and a small info file next to it.
 
 use crate::actions::Action;
+use crate::summon::Summon;
 use crate::transfer::{self, Package};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -103,6 +104,8 @@ pub enum Message {
     Run(Vec<Action>),
     /// Come to the front.
     Show,
+    /// Come to the front or go away.
+    Summon(Summon),
     /// What lets the window that gets it take the focus, for the message after this.
     Token(String),
     /// The window with this key has a tab that was dropped outside it. Is the pointer here?
@@ -135,9 +138,12 @@ pub fn send(w: &Window, actions: &[Action]) -> std::io::Result<()> {
     say(w, &Value::Array(actions.iter().map(Action::to_json).collect()))
 }
 
-#[cfg_attr(target_os = "macos", expect(dead_code, reason = "for the tray icon"))]
 pub fn show(w: &Window) -> std::io::Result<()> {
     say(w, &json!("show"))
+}
+
+pub fn summon(w: &Window, s: &Summon) -> std::io::Result<()> {
+    say(w, &json!({ "summon": s.to_action().args }))
 }
 
 #[cfg(target_os = "macos")]
@@ -176,6 +182,8 @@ fn hear(s: &mut UnixStream) -> Result<Option<Message>, String> {
         return Ok(Some(Message::Claim(p)));
     } else if let Some(t) = v.get("token").and_then(Value::as_str) {
         return Ok(Some(Message::Token(t.into())));
+    } else if let Some(s) = v.get("summon") {
+        return Summon::from_action(&Action::new("globalSummon", s.clone())).map(|s| Some(Message::Summon(s)));
     } else if v == "show" {
         return Ok(Some(Message::Show));
     } else if v == transfer::hello() {
