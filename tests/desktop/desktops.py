@@ -167,7 +167,14 @@ class Gnome(Desktop):
         find = f"""const b = Main.messageTray._banner;
             if (!b || Main.messageTray._notificationState !== 2 || !b.notification.body?.includes({json.dumps(text)})) return null;
             const [x, y] = b.get_transformed_position(); return [x + b.width / 2, y + b.height / 2]"""
-        at = until(lambda: self.js(find))
+
+        def still():
+            # It slides in, and has no place at all until it is drawn
+            a = self.js(find)
+            time.sleep(0.15)
+            return a if a and None not in a and a == self.js(find) else None
+
+        at = until(still)
         if at:
             self.click(*at)
         return bool(at)

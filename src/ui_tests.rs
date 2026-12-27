@@ -2164,16 +2164,18 @@ fn pasting_a_picture_is_left_to_agents() {
     // What there is when the clipboard has no text
     crate::clip::set(&ctx, String::new(), None);
     let received = |u: &mut Ui, app: &str| {
+        // One program from beginning to end, as an agent is: what it reports is forgotten when the shell is back
         u.type_line(&format!(
-            "clear; printf '\\033]7501;state=idle:app={app}\\033\\\\'; stty raw -iexten -echo; echo rea''dy; head -c 1 | od -An -c; stty sane"
+            "clear; sh -c 'printf \"\\033]7501;state=idle:app={app}\\033\\\\\"; stty raw -iexten -echo; echo rea\"\"dy {app}; head -c 1 | od -An -c; stty sane'"
         ));
-        u.see("ready");
+        // What was there before may still be
+        let ready = format!("ready {app}");
+        u.see(&ready);
         u.run("paste", json!({}));
         u.press("x");
-        std::thread::sleep(Duration::from_millis(200));
-        u.steps(3);
-        // Not all of them clear what was there before
-        u.text().rsplit("ready").next().unwrap().to_string()
+        let after = ready.clone();
+        u.until("what was typed", |a| a.pane().unwrap().session.text().rsplit(&after).next().is_some_and(|t| t.contains('$')));
+        u.text().rsplit(&ready).next().unwrap().to_string()
     };
     let t = received(&mut u, "claude-code");
     assert!(t.contains("026"), "{t}");
