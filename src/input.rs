@@ -30,6 +30,8 @@ pub struct KeyEv {
 #[derive(Default)]
 pub struct Bridge {
     pub capture: AtomicBool,
+    /// Whether the program wants to know when keys are let go.
+    pub releases: AtomicBool,
     pub keys: Mutex<Vec<KeyEv>>,
     pub ctx: Mutex<Option<egui::Context>>,
     #[cfg(target_os = "macos")]
@@ -38,14 +40,24 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn push(&self, k: KeyEv) {
+        let silent = !k.pressed && !k.shared && !self.releases.load(Ordering::Relaxed);
         self.keys.lock().unwrap().push(k);
+        if silent {
+            // Letting go of a key means nothing to most programs, and can be noted along with the next one
+            return;
+        }
         if let Some(c) = &*self.ctx.lock().unwrap() {
-            c.request_repaint();
+            repaint_once(c);
         }
     }
     pub fn take(&self) -> Vec<KeyEv> {
         std::mem::take(&mut *self.keys.lock().unwrap())
     }
+}
+
+/// Draw the window again soon. With `request_repaint`, egui does that twice, for things that need time to settle.
+pub fn repaint_once(ctx: &egui::Context) {
+    ctx.request_repaint_after(std::time::Duration::from_nanos(1));
 }
 
 pub struct Wrapper<A> {

@@ -16,6 +16,7 @@ use eframe::egui::epaint::text::{
     FallbackRequest, FontInsert, FontPriority, GlyphBitmap, GlyphRasterizer, RasterizedGlyph, has_emoji_presentation,
 };
 use eframe::egui::{self, Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -59,14 +60,18 @@ struct Face {
 
 type FontKey = (String, u32, u32);
 
+type Words = FxHashMap<String, Rc<Vec<Glyph>>>;
+
 pub struct Engine {
     fs: FontSystem,
     swash: SwashCache,
     texture: Option<TextureHandle>,
     shelf: (usize, usize, usize),
     full: bool,
-    slots: HashMap<CacheKey, Option<Slot>>,
-    shaped: HashMap<(usize, u8, String), Rc<Vec<Glyph>>>,
+    // Looked up for every word and letter of every frame, where the standard hasher takes most of the time
+    slots: FxHashMap<CacheKey, Option<Slot>>,
+    /// By face and style.
+    shaped: FxHashMap<(usize, u8), Words>,
     faces: Vec<Face>,
     face_ids: HashMap<FontKey, usize>,
     monospace: String,
@@ -164,8 +169,8 @@ impl Engine {
             texture: None,
             shelf: (4, 0, 4),
             full: false,
-            slots: HashMap::new(),
-            shaped: HashMap::new(),
+            slots: Default::default(),
+            shaped: Default::default(),
             faces: vec![],
             face_ids: HashMap::new(),
             images: HashMap::new(),
@@ -224,7 +229,7 @@ impl Engine {
             self.shelf = (4, 0, 4);
             self.full = false;
         }
-        if self.shaped.len() > 20_000 {
+        if self.shaped.values().map(FxHashMap::len).sum::<usize>() > 20_000 {
             self.shaped.clear();
         }
     }
@@ -297,7 +302,7 @@ impl Engine {
     }
 
     fn shape(&mut self, face: usize, style: u8, text: &str) -> Rc<Vec<Glyph>> {
-        if let Some(g) = self.shaped.get(&(face, style, text.to_string())) {
+        if let Some(g) = self.shaped.get(&(face, style)).and_then(|m| m.get(text)) {
             return g.clone();
         }
         let f = &self.faces[face];
@@ -323,7 +328,7 @@ impl Engine {
             }
         }
         let out = Rc::new(out);
-        self.shaped.insert((face, style, text.to_string()), out.clone());
+        self.shaped.entry((face, style)).or_default().insert(text.to_string(), out.clone());
         out
     }
 

@@ -1029,6 +1029,8 @@ impl App {
         let popup = egui::Popup::is_any_open(&ctx);
         let capture = terminal && !self.overlay_open() && !popup && !ctx.egui_wants_keyboard_input();
         self.bridge.capture.store(capture, Relaxed);
+        let releases = self.tab().is_some_and(|t| t.panes.values().any(Pane::wants_releases));
+        self.bridge.releases.store(releases, Relaxed);
     }
 
     fn title(&mut self, ctx: &egui::Context) {

@@ -28,9 +28,9 @@ impl App {
     }
 
     pub(super) fn context_menu(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.pane().and_then(|p| p.menu_at) else { return };
         let map = self.settings.actions.clone();
         let Some(p) = self.pane() else { return };
-        let Some(at) = p.menu_at else { return };
         let selected = p.has_selection();
         let mut open = true;
         let mut run = None;

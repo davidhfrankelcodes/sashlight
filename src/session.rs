@@ -779,7 +779,7 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
             stay_in_history(&mut t);
         }
         shared.generation.fetch_add(1, Relaxed);
-        shared.ctx.request_repaint();
+        crate::input::repaint_once(&shared.ctx);
     };
     if !unread.is_empty() {
         show(&mut parser, &mut scanner, &unread);
@@ -832,7 +832,7 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
             if !data {
                 stop_sync(&mut parser);
                 shared.generation.fetch_add(1, Relaxed);
-                shared.ctx.request_repaint();
+                crate::input::repaint_once(&shared.ctx);
                 continue;
             }
         }

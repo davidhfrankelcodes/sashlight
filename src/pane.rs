@@ -101,6 +101,18 @@ pub struct ViewEnv<'a> {
     pub interactive: bool,
 }
 
+/// How far the wheel of a mouse scrolls. macOS counts in lines and speeds up by itself, but reports a slow turn as
+/// a small part of a line.
+fn notch_lines(delta: f32) -> f32 {
+    if !cfg!(target_os = "macos") {
+        delta * 3.0
+    } else if delta == 0.0 {
+        0.0
+    } else {
+        delta.abs().max(1.0).copysign(delta)
+    }
+}
+
 pub fn scroll_mode(t: &Term) -> TermMode {
     *t.mode()
 }
@@ -438,6 +450,10 @@ impl Pane {
             self.session.auto_mark();
         }
         self.send(bytes);
+    }
+
+    pub fn wants_releases(&self) -> bool {
+        self.session.term.lock().mode().contains(TermMode::REPORT_EVENT_TYPES)
     }
 
     pub fn paste(&mut self, text: &str, s: &Settings) {
@@ -840,7 +856,7 @@ impl Pane {
                 }
                 Event::MouseWheel { unit, delta, modifiers, .. } if hovered => {
                     let lines = match unit {
-                        egui::MouseWheelUnit::Line => delta.y * 3.0,
+                        egui::MouseWheelUnit::Line => notch_lines(delta.y),
                         egui::MouseWheelUnit::Point => delta.y / cell.1,
                         egui::MouseWheelUnit::Page => delta.y * self.session.size.rows as f32,
                     };
