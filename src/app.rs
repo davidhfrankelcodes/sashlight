@@ -162,7 +162,7 @@ pub struct App {
     place: place::Tracker,
     quitting: bool,
     was_focused: bool,
-    /// A quake window that has yet to be sized to its screen (Hyprland does this itself).
+    /// A quake window that has yet to be sized to its screen (Hyprland and macOS have it done for them).
     unsized_quake: bool,
     /// This window is one that was open before.
     pub restored: bool,
@@ -281,7 +281,7 @@ impl App {
             place: Default::default(),
             quitting: false,
             was_focused: true,
-            unsized_quake: !quake::on_hyprland(),
+            unsized_quake: cfg!(target_os = "linux") && !quake::on_hyprland(),
             restored: false,
             reopen: None,
             reopened_for: 0,

@@ -46,6 +46,8 @@ pub struct Summon {
     pub monitor: Monitor,
     /// Put the window away if it is in front already.
     pub toggle: bool,
+    /// How long it takes to slide in from the top, in milliseconds. Only macOS can do that.
+    pub slide: u32,
 }
 
 impl Summon {
@@ -55,14 +57,22 @@ impl Summon {
             desktop: pick("desktop", &DESKTOPS, a.args.get("desktop"))?,
             monitor: pick("monitor", &MONITORS, a.args.get("monitor"))?,
             toggle: a.bool("toggleVisibility") != Some(false),
+            // Longer than this is a mistake
+            slide: a.f64("dropdownDuration").unwrap_or(0.0).clamp(0.0, 2000.0) as u32,
         })
+    }
+
+    /// What `quakeMode` is short for.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn quake() -> Self {
+        let name = Some(crate::quake::NAME.into());
+        Summon { name, desktop: Desktop::ToCurrent, monitor: Monitor::ToMouse, toggle: true, slide: 200 }
     }
 
     pub fn to_action(&self) -> Action {
         let desktop = DESKTOPS.iter().find(|(_, d)| *d == self.desktop).unwrap().0;
         let monitor = MONITORS.iter().find(|(_, m)| *m == self.monitor).unwrap().0;
-        let args =
-            json!({ "name": self.name.as_deref().unwrap_or(""), "desktop": desktop, "monitor": monitor, "toggleVisibility": self.toggle });
+        let args = json!({ "name": self.name.as_deref().unwrap_or(""), "desktop": desktop, "monitor": monitor, "toggleVisibility": self.toggle, "dropdownDuration": self.slide });
         Action::new("globalSummon", args)
     }
 
@@ -219,10 +229,10 @@ mod tests {
     #[test]
     fn defaults_are_those_of_windows_terminal() {
         let s = summon(json!({})).unwrap();
-        assert_eq!(s, Summon { name: None, desktop: Desktop::ToCurrent, monitor: Monitor::ToMouse, toggle: true });
+        assert_eq!(s, Summon { name: None, desktop: Desktop::ToCurrent, monitor: Monitor::ToMouse, toggle: true, slide: 0 });
         assert!(summon(json!({ "desktop": "here" })).unwrap_err().contains("\"onCurrent\""));
         assert!(summon(json!({ "monitor": 1 })).is_err());
-        let all = json!({ "name": "a", "desktop": "onCurrent", "monitor": "any", "toggleVisibility": false });
+        let all = json!({ "name": "a", "desktop": "onCurrent", "monitor": "any", "toggleVisibility": false, "dropdownDuration": 200 });
         let s = summon(all.clone()).unwrap();
         assert_eq!(json!(s.to_action().args), all);
     }

@@ -147,7 +147,7 @@ For the command line options, link the program inside it to a folder in your `PA
 
 The usual shortcuts work next to the ones from
 Windows Terminal, such as Cmd+C, Cmd+V, Cmd+T, Cmd+W and Cmd+comma. In `settings.json`, write Cmd
-as `win` or `cmd`. Quake mode and the tray icon are missing.
+as `win` or `cmd`. The tray icon is missing.
 
 ## Summoning a window
 
@@ -176,7 +176,7 @@ macOS they work everywhere as long as Sashlight runs:
 { "command": { "action": "globalSummon", "name": "work" }, "keys": "ctrl+alt+w" }
 ```
 
-`dropdownDuration` does nothing, as windows don't slide in. On Hyprland, a window that is put away goes
+`dropdownDuration` only does something on macOS; elsewhere windows don't slide in. On Hyprland, a window that is put away goes
 to the hidden workspace that the tray icon also uses. On Wayland desktops other than Hyprland, windows
 can't be moved between workspaces or monitors, so your desktop decides whether to go to the window or
 to fetch it. Tested on Hyprland, GNOME, KDE Plasma, Xfce, Cinnamon and macOS.
@@ -197,6 +197,15 @@ In GNOME, add it under Settings → Keyboard → View and Customize Shortcuts �
 Plasma, it's System Settings → Keyboard → Shortcuts → Add New → Command or Script. In Xfce, it's
 Settings → Keyboard → Application Shortcuts, and in Cinnamon System Settings → Keyboard → Shortcuts →
 Custom Shortcuts.
+
+On macOS, give the `quakeMode` action a key in `settings.json`. It works in every app as long as
+Sashlight runs:
+
+```json
+{ "command": "quakeMode", "keys": "cmd+f12" }
+```
+
+If another app fills the screen, macOS goes to the desktop next to it to show the window.
 
 Hyprland needs its Lua config for this. On other Wayland desktops this one window goes through
 XWayland, which lets it place itself, and it always opens on the first monitor. Tested on

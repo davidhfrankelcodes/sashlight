@@ -190,7 +190,8 @@ fn cannot_open(is_quake: bool) -> Option<String> {
 }
 #[cfg(not(target_os = "linux"))]
 fn cannot_open(is_quake: bool) -> Option<String> {
-    is_quake.then(|| "Quake mode isn't available on macOS yet.".into())
+    let _ = is_quake;
+    None
 }
 
 fn save_snippets(mut s: settings::Settings, actions: &[Action]) -> ExitCode {
