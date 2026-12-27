@@ -123,6 +123,7 @@ pub struct Globals {
     pub auto_hide_window: bool,
     pub minimize_to_notification_area: bool,
     pub always_show_notification_icon: bool,
+    pub program_status_notifications: bool,
     pub disable_animations: bool,
     pub disabled_profile_sources: Vec<String>,
     pub new_tab_menu: Vec<Value>,

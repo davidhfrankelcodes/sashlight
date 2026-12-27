@@ -4,6 +4,7 @@ use crate::cli::split_words;
 use crate::settings::{Profile, expand};
 use crate::sixel::{self, Image, Images};
 use crate::snapshot::{Snapshot, Text};
+use crate::status::{self, Records};
 use crate::sys;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -65,6 +66,8 @@ pub enum TermEvent {
     Bell,
     Copy(String),
     Notify(String),
+    /// A program needs the user, has finished or has failed. Says how, and which one.
+    Status(crate::status::Record),
     /// `Err` holds the signal that killed the process.
     Exited(Result<i32, i32>),
 }
@@ -92,6 +95,7 @@ pub struct Shared {
     pub generation: AtomicU64,
     /// OSC 9;4 state (0 none, 1 normal, 2 error, 3 indeterminate, 4 paused) and percentage.
     pub progress: Mutex<(u8, u8)>,
+    pub status: Mutex<Records>,
     pub cwd: Mutex<Option<String>>,
     mark_id: AtomicU32,
     exits: Mutex<HashMap<u32, Outcome>>,
@@ -119,6 +123,8 @@ pub struct State {
     status: Option<Result<i32, i32>>,
     cwd: Option<String>,
     progress: (u8, u8),
+    #[serde(default)]
+    said: Records,
     mark_id: u32,
     exits: Vec<(u32, Outcome)>,
     integrated: bool,
@@ -243,6 +249,7 @@ impl Session {
             size: Mutex::new(win),
             generation: AtomicU64::new(1),
             progress: Default::default(),
+            status: Default::default(),
             cwd: Default::default(),
             mark_id: AtomicU32::new(0),
             exits: Default::default(),
@@ -451,6 +458,7 @@ impl Session {
             status,
             cwd: self.shared.cwd.lock().unwrap().clone(),
             progress: *self.shared.progress.lock().unwrap(),
+            said: self.shared.status.lock().unwrap().clone(),
             mark_id: self.shared.mark_id.load(Relaxed),
             exits: self.shared.exits.lock().unwrap().iter().map(|(k, v)| (*k, *v)).collect(),
             integrated: self.shared.integrated.load(Relaxed),
@@ -469,6 +477,7 @@ impl Session {
         s.shared.note_colors(&s.term.lock());
         *s.shared.cwd.lock().unwrap() = state.cwd;
         *s.shared.progress.lock().unwrap() = state.progress;
+        *s.shared.status.lock().unwrap() = state.said;
         s.shared.mark_id.store(state.mark_id, Relaxed);
         s.shared.integrated.store(state.integrated, Relaxed);
         s.shared.images.lock().unwrap().put(state.images);
@@ -555,6 +564,20 @@ impl Session {
             return None;
         }
         sys::name(fg)
+    }
+
+    /// Forget what a program said it was doing if it is gone without saying so.
+    pub fn check_status(&self) {
+        let mut s = self.shared.status.lock().unwrap();
+        if s.is_empty() {
+            return;
+        }
+        let ended = self.exited || self.shared.exit.lock().unwrap().status.is_some();
+        match (&self.pty, self.pid) {
+            _ if ended => s.ended(),
+            (Some(f), Some(pid)) if unsafe { libc::tcgetpgrp(f.as_raw_fd()) } == pid => s.shell_is_back(pid),
+            _ => {}
+        }
     }
 
     /// Mark the cursor's line as a prompt, for shells without integration.
@@ -752,8 +775,10 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
     let mut buf = vec![0u8; 1 << 16];
     let mut parser: Processor = Processor::new();
     let mut scanner = Scanner::default();
+    let pty = file.as_raw_fd();
     let show = |parser: &mut Processor, scanner: &mut Scanner, data: &[u8]| {
         let found = scanner.scan(data);
+        let (open, quiet) = (parser.sync_timeout().sync_timeout(), found.is_empty());
         {
             let mut t = term.lock();
             let mut from = 0;
@@ -761,9 +786,16 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
                 parser.advance(&mut *t, &data[from..end]);
                 from = end;
                 match found {
+                    Found::Osc(osc) if osc.starts_with(b"7501;") => {
+                        let group = unsafe { libc::tcgetpgrp(pty) };
+                        handle_status(&String::from_utf8_lossy(&osc[5..]), group, shared, tx);
+                    }
                     Found::Osc(osc) => handle_osc(&osc, &mut t, shared),
                     Found::Csi(csi) => handle_csi(&csi, shared, tx),
-                    Found::Reset => shared.fixed_images.store(false, Relaxed),
+                    Found::Reset => {
+                        shared.fixed_images.store(false, Relaxed);
+                        shared.status.lock().unwrap().clear();
+                    }
                     Found::Image(image) => {
                         // What comes before the image may still be held back, and it decides where the image goes
                         if parser.sync_timeout().pending_timeout() {
@@ -778,8 +810,11 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
             parser.advance(&mut *t, &data[from..]);
             stay_in_history(&mut t);
         }
-        shared.generation.fetch_add(1, Relaxed);
-        crate::input::repaint_once(&shared.ctx);
+        // Nothing of an update shows until it is complete
+        if !(quiet && open.is_some() && open == parser.sync_timeout().sync_timeout()) {
+            shared.generation.fetch_add(1, Relaxed);
+            crate::input::repaint_once(&shared.ctx);
+        }
     };
     if !unread.is_empty() {
         show(&mut parser, &mut scanner, &unread);
@@ -789,7 +824,6 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
         parser.stop_sync(&mut *t);
         stay_in_history(&mut t);
     };
-    let pty = file.as_raw_fd();
     let poll = |stop_fd: i32, timeout: i32| {
         let fd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let mut p = [fd(pty), fd(stop_fd)];
@@ -893,6 +927,7 @@ fn handle_osc(osc: &[u8], term: &mut Term, shared: &Shared) {
             let id = shared.mark_id.load(Relaxed);
             match parts.next() {
                 Some("A") => {
+                    shared.status.lock().unwrap().ended();
                     let id = shared.mark_id.fetch_add(1, Relaxed) + 1;
                     term.set_hyperlink(tag(PROMPT, id));
                 }
@@ -914,6 +949,19 @@ fn handle_osc(osc: &[u8], term: &mut Term, shared: &Shared) {
     }
 }
 
+fn handle_status(report: &str, group: i32, shared: &Shared, tx: &Sender<Vec<u8>>) {
+    if report == "?" {
+        let _ = tx.send(status::REPLY.into());
+        return;
+    }
+    let mut s = shared.status.lock().unwrap();
+    if s.report(report, group)
+        && let Some(r) = s.latest()
+    {
+        shared.events.lock().unwrap().push(TermEvent::Status(r.clone()));
+    }
+}
+
 /// What programs ask before they send images, as far as alacritty_terminal has no answer.
 fn handle_csi(csi: &str, shared: &Shared, tx: &Sender<Vec<u8>>) {
     let size = *shared.size.lock().unwrap();
@@ -921,10 +969,13 @@ fn handle_csi(csi: &str, shared: &Shared, tx: &Sender<Vec<u8>>) {
     let reply = |s: String| {
         let _ = tx.send(s.into_bytes());
     };
+    if [">q", ">0q"].contains(&csi) {
+        return reply(format!("\x1bP>|sashlight {}\x1b\\", env!("CARGO_PKG_VERSION")));
+    }
     if csi == "16t" {
         return reply(format!("\x1b[6;{h};{w}t"));
     }
-    let Some(kind) = csi.chars().last() else { return };
+    let Some(kind) = csi.chars().last().filter(|k| *k != 'q') else { return };
     let n: Vec<u32> = csi.trim_start_matches('?').trim_end_matches(kind).split(';').map(|n| n.parse().unwrap_or(0)).collect();
     match kind {
         'h' | 'l' => shared.fixed_images.store(kind == 'h', Relaxed),
@@ -1058,6 +1109,7 @@ impl Scanner {
                         let ours = match b {
                             b't' => s == "16t",
                             b'S' => s.starts_with('?'),
+                            b'q' => s.starts_with('>'),
                             b'h' | b'l' => s.strip_prefix('?').is_some_and(|s| mode(&s[..s.len() - 1])),
                             _ => false,
                         };
@@ -1544,6 +1596,18 @@ pub mod tests {
         see(&s, ".");
         let text = s.text().replace('\n', "");
         assert!(text.contains("E[?62;4;22cE[6;16;8tE[?1;0;256SE[?2;0;320;160SE[?9;1S"), "{text}");
+    }
+
+    #[test]
+    fn programs_can_ask_who_we_are() {
+        let version = format!("EP>|sashlight {}E\\", env!("CARGO_PKG_VERSION"));
+        let status = status::REPLY.replace('\x1b', "E");
+        let n = 2 * version.len() + status.len();
+        let ask = "\\033[>q\\033[>0q\\033[0 q\\033]7501;?\\007";
+        let s = run(&format!("sh -c 'stty raw -echo; printf \"{ask}\"; head -c {n} | tr \"\\033\" E; echo; echo over'"));
+        see(&s, "over");
+        let text = s.text().replace('\n', "");
+        assert!(text.contains(&format!("{version}{version}{status}")), "{text}");
     }
 
     #[test]

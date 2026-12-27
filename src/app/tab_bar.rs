@@ -1,6 +1,7 @@
 //! The tab bar, and the menus that open from it.
 
 use super::*;
+use crate::status::{Record, State};
 
 fn menu_entries(ui: &mut Ui, list: &[crate::menu::Entry], s: &Settings, engine: &mut Engine, default: &str, chosen: &mut Option<Action>) {
     use crate::menu::Entry::*;
@@ -103,6 +104,39 @@ fn ring_progress(p: &egui::Painter, r: Rect, (state, pct): (u8, u8), fg: Color32
         })
         .collect();
     p.line(pts, Stroke::new(2.0, color));
+}
+
+/// Says at a glance what a program is doing. `false` if the normal icon will do.
+fn status_icon(p: &egui::Painter, r: Rect, s: &Record, fg: Color32) -> bool {
+    let disc = |color| p.circle_filled(r.center(), 7.5, color);
+    let line = |points: &[(f32, f32)], color| {
+        let points = points.iter().map(|(x, y)| r.center() + vec2(*x, *y)).collect();
+        p.line(points, Stroke::new(1.8, color));
+    };
+    match s.state {
+        State::Idle => return false,
+        State::Working => {
+            ring_progress(p, r, s.progress.map_or((3, 0), |n| (1, n)), fg);
+            if s.progress.is_none() {
+                p.ctx().request_repaint_after(Duration::from_millis(33));
+            }
+        }
+        State::Blocked => {
+            disc(Color32::from_rgb(0xF9, 0xC0, 0x40));
+            line(&[(0.0, -4.0), (0.0, 1.0)], Color32::BLACK);
+            p.circle_filled(r.center() + vec2(0.0, 3.6), 1.1, Color32::BLACK);
+        }
+        State::Done => {
+            disc(Color32::from_rgb(0x13, 0x85, 0x3B));
+            line(&[(-3.4, 0.2), (-1.0, 2.7), (3.5, -2.4)], Color32::WHITE);
+        }
+        State::Error => {
+            disc(Color32::from_rgb(0xD1, 0x34, 0x38));
+            line(&[(-2.6, -2.6), (2.6, 2.6)], Color32::WHITE);
+            line(&[(-2.6, 2.6), (2.6, -2.6)], Color32::WHITE);
+        }
+    }
+    true
 }
 
 impl App {
@@ -235,7 +269,10 @@ impl App {
             let ir = Rect::from_center_size(pos2(left + 8.0, r.center().y), vec2(16.0, 16.0));
             let progress =
                 t.panes.values().map(|p| *p.session.shared.progress.lock().unwrap()).max_by_key(|p| p.0.min(1)).unwrap_or((0, 0));
-            if progress.0 != 0 {
+            let status = t.panes.values().filter_map(|p| p.session.shared.status.lock().unwrap().main().cloned()).max_by_key(|s| s.state);
+            if status.as_ref().is_some_and(|s| status_icon(&painter, ir, s, fg)) {
+                left += ICON_STEP;
+            } else if progress.0 != 0 {
                 ring_progress(&painter, ir, progress, fg);
                 if progress.0 == 3 {
                     ctx.request_repaint_after(Duration::from_millis(33));
@@ -298,8 +335,10 @@ impl App {
                         egui::TextFormat::simple(FontId::proportional(12.5), fg.gamma_multiply(if active { 1.0 } else { 0.8 })),
                     )
                 });
-                if g.elided {
-                    resp.clone().on_hover_text(self.tabs[i].title());
+                let about = status.filter(|s| s.state != State::Idle).map(|s| s.describe());
+                let title = (g.elided || about.is_some()).then(|| self.tabs[i].title());
+                if let Some(title) = title {
+                    resp.clone().on_hover_text([Some(title), about].into_iter().flatten().collect::<Vec<_>>().join("\n"));
                 }
                 if text_right - left > 12.0 {
                     painter.galley(pos2(left, r.center().y - g.size().y / 2.0), g, fg);

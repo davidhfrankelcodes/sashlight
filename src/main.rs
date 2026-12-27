@@ -17,6 +17,7 @@ mod ipc;
 #[cfg(target_os = "macos")]
 mod mac;
 mod menu;
+mod notices;
 mod palette;
 mod pane;
 mod place;
@@ -29,6 +30,7 @@ mod sixel;
 mod snapshot;
 mod snippets;
 mod state;
+mod status;
 mod summon;
 mod sys;
 mod text;

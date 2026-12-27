@@ -38,6 +38,7 @@
     "autoHideWindow": false,
     "minimizeToNotificationArea": false,
     "alwaysShowNotificationIcon": false,
+    "programStatusNotifications": true,
     "disableAnimations": false,
     "disabledProfileSources": [],
     "newTabMenu": [ { "type": "remainingProfiles" } ],

@@ -321,7 +321,7 @@ impl App {
     }
 
     /// Something new is here for the user to see.
-    fn come_forward(&mut self, ctx: &egui::Context) {
+    pub(super) fn come_forward(&mut self, ctx: &egui::Context) {
         // Asking for the focus isn't enough there when the app is hidden
         #[cfg(target_os = "macos")]
         if let Some(s) = &self.server {

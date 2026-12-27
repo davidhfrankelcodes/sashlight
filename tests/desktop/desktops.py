@@ -163,6 +163,15 @@ class Gnome(Desktop):
     def place(self, w, x, y):
         self.js(f"T.find({w['id']}).move_frame(true, {x}, {y})")
 
+    def click_notification(self, text):
+        find = f"""const b = Main.messageTray._banner;
+            if (!b || Main.messageTray._notificationState !== 2 || !b.notification.body?.includes({json.dumps(text)})) return null;
+            const [x, y] = b.get_transformed_position(); return [x + b.width / 2, y + b.height / 2]"""
+        at = until(lambda: self.js(find))
+        if at:
+            self.click(*at)
+        return bool(at)
+
     def shot(self, name):
         self.js(f"await T.shot('{OUT}/{name}.png')")
 

@@ -2091,3 +2091,93 @@ fn text_fields_paste_with_the_keys_of_a_terminal() {
     u.steps(3);
     assert!(u.h.query_all_by_value("some name!").count() > 0);
 }
+
+#[test]
+fn tabs_show_what_programs_are_doing() {
+    let mut u = start(json!({}));
+    u.see("$");
+    let say = |u: &mut Ui, s: &str| {
+        u.type_line(&format!("printf '\\033]7501;{s}\\033\\\\'"));
+    };
+    let state =
+        |a: &mut App, tab: usize| a.tabs[tab].panes.values().next().unwrap().session.shared.status.lock().unwrap().main().map(|r| r.state);
+    use crate::status::State::*;
+    say(&mut u, "state=working:app=claude-code");
+    u.until("working", |a| state(a, 0) == Some(Working));
+    u.shot("status-working");
+
+    // Out of sight, it calls for the user
+    u.type_line("sleep 1; printf '\\033]7501;state=blocked:kind=permission:msg=UnVuIHRlc3RzPw==\\033\\\\'");
+    let pane = u.app().pane().unwrap().id;
+    u.run("newTab", json!({}));
+    u.until("blocked", |a| state(a, 0) == Some(Blocked));
+    let told = std::mem::take(&mut u.app().told);
+    assert_eq!(told.iter().map(|t| (t.0, t.2.as_str())).collect::<Vec<_>>(), [(pane, "Needs your approval: Run tests?")]);
+    u.shot("status-blocked");
+
+    // As when the notification is clicked
+    assert_eq!(u.app().active, 1);
+    let ctx = u.h.ctx.clone();
+    u.app().go_to_pane(&ctx, pane, None);
+    u.steps(3);
+    assert_eq!((u.app().active, u.app().pane().unwrap().id), (0, pane));
+
+    // Seen as it happens, nothing has to call for attention
+    say(&mut u, "state=done");
+    u.until("done is seen", |a| state(a, 0).is_none());
+    assert!(u.app().told.is_empty());
+
+    say(&mut u, "state=working");
+    u.until("working", |a| state(a, 0) == Some(Working));
+    u.type_line("sleep 1; printf '\\033]7501;state=done\\033\\\\'");
+    u.run("nextTab", json!({}));
+    u.until("done", |a| state(a, 0) == Some(Done));
+    u.shot("status-done");
+    u.run("prevTab", json!({}));
+    u.until("it was seen", |a| state(a, 0).is_none());
+
+    // It may be turned off
+    let mut u = start(json!({ "programStatusNotifications": false }));
+    u.see("$");
+    u.type_line("sleep 1; printf '\\033]7501;state=error\\033\\\\'");
+    u.run("newTab", json!({}));
+    u.until("error", |a| state(a, 0) == Some(Error));
+    assert!(u.app().told.is_empty());
+}
+
+#[test]
+fn a_program_that_is_gone_is_not_working() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.type_line("sh -c 'printf \"\\033]7501;state=working\\033\\\\\"; sleep 1; echo o\"\"ver'");
+    let any = |a: &mut App| a.pane().unwrap().session.shared.status.lock().unwrap().main().is_some();
+    u.until("working", any);
+    u.see("over");
+    u.until("nothing", |a| !any(a));
+}
+
+#[test]
+fn pasting_a_picture_is_left_to_agents() {
+    let mut u = start(json!({}));
+    u.see("$");
+    let ctx = u.h.ctx.clone();
+    // What there is when the clipboard has no text
+    crate::clip::set(&ctx, String::new(), None);
+    let received = |u: &mut Ui, app: &str| {
+        u.type_line(&format!(
+            "clear; printf '\\033]7501;state=idle:app={app}\\033\\\\'; stty raw -iexten -echo; echo rea''dy; head -c 1 | od -An -c; stty sane"
+        ));
+        u.see("ready");
+        u.run("paste", json!({}));
+        u.press("x");
+        std::thread::sleep(Duration::from_millis(200));
+        u.steps(3);
+        // Not all of them clear what was there before
+        u.text().rsplit("ready").next().unwrap().to_string()
+    };
+    let t = received(&mut u, "claude-code");
+    assert!(t.contains("026"), "{t}");
+    u.press("enter");
+    let t = received(&mut u, "vim");
+    assert!(t.contains(" x") && !t.contains("026"), "{t}");
+}
