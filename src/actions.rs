@@ -483,9 +483,39 @@ fn parse_command(v: &Value, profiles: &[Profile], schemes: &[Scheme]) -> Result<
     Ok(Command { id, name, description, body })
 }
 
-pub fn build(defaults: &Value, user: &Value, profiles: &[Profile], schemes: &[Scheme], warnings: &mut Vec<String>) -> ActionMap {
+/// What a command is called when it has no name.
+pub fn title(v: &Value) -> String {
+    parse_command(v, &[], &[]).map(|c| c.name).unwrap_or_default()
+}
+
+/// Whether an action in an extension makes sense, as far as can be told without any profiles.
+pub fn check(v: &Value) -> Result<(), String> {
+    parse_command(v, &[], &[]).map(|_| ())
+}
+
+/// `extra` has the actions of extensions, with the name of each. They can't replace a command or bind keys.
+pub fn build<'a>(
+    defaults: &Value,
+    extra: impl Iterator<Item = (&'a str, &'a Value)>,
+    user: &Value,
+    profiles: &[Profile],
+    schemes: &[Scheme],
+    warnings: &mut Vec<String>,
+) -> ActionMap {
     let mut m = ActionMap::default();
-    for layer in [defaults, user] {
+    let mut extra = Some(extra);
+    for (n, layer) in [defaults, user].into_iter().enumerate() {
+        for (source, v) in extra.take_if(|_| n == 1).into_iter().flatten() {
+            for mut c in expand_iter(v, profiles, schemes).iter().filter_map(|e| parse_command(e, profiles, schemes).ok()) {
+                if v.get("id").is_none_or(|i| !i.is_string()) {
+                    c.id = format!("{source}.{}", c.id.trim_start_matches("User."));
+                }
+                let nothing = matches!(&c.body, Body::Run(a) if a.name == "unbound");
+                if !nothing && !m.commands.iter().any(|o| o.id == c.id) {
+                    m.commands.push(c);
+                }
+            }
+        }
         // `actions` entries may carry their own keys, and old files put whole commands in `keybindings`.
         for v in arr(layer, "actions").chain(arr(layer, "keybindings")) {
             let is_ref = v.get("command").is_none() && v.get("commands").is_none();

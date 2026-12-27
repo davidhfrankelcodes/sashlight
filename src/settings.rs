@@ -2,6 +2,7 @@
 //! so the settings UI can tell "set here" from "inherited", then resolved into typed structs.
 
 use crate::actions::{self, Action, ActionMap, Body, Chord};
+use crate::extensions::Extensions;
 use alacritty_terminal::vte::ansi::Rgb;
 use jsonc_parser::cst::{CstArray, CstInputValue, CstObject, CstRootNode};
 use serde::de::DeserializeOwned;
@@ -9,6 +10,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MAC_KEYS_JSON: &str = include_str!("../assets/keys-macos.json");
 pub const DEFAULTS_JSON: &str = include_str!("../assets/defaults.json");
@@ -218,6 +220,9 @@ pub struct Profile {
     /// The merged JSON this was resolved from.
     #[serde(skip)]
     pub raw: Value,
+    /// It comes from an extension that is gone or turned off, so there is nothing to show.
+    #[serde(skip)]
+    pub orphaned: bool,
     /// What was asked for when this pane was opened, kept across settings reloads.
     #[serde(skip)]
     pub launch: Map<String, Value>,
@@ -294,7 +299,7 @@ pub struct Scheme {
 }
 
 impl Scheme {
-    fn from_json(v: &Value) -> Result<Self, String> {
+    pub fn from_json(v: &Value) -> Result<Self, String> {
         let name = v.get("name").and_then(Value::as_str).ok_or("a color scheme has no \"name\"")?.to_string();
         let get = |k: &str, default: Option<Color>| match v.get(k).and_then(Value::as_str) {
             Some(s) => Color::parse(s).ok_or_else(|| format!("color scheme \"{name}\": \"{k}\" is not a valid color")),
@@ -339,6 +344,8 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     pub schemes: Vec<Scheme>,
     pub actions: ActionMap,
+    /// What other programs add to all this.
+    pub extensions: Arc<Extensions>,
     pub warnings: Vec<String>,
     /// settings.json is unreadable, so none of this is what the user asked for.
     pub broken: bool,
@@ -388,6 +395,16 @@ fn drop_bad<T: DeserializeOwned>(map: &mut Map<String, Value>, what: &str, withi
         let r = serde_json::from_value::<T>(json!({ k.clone(): v.clone() }));
         r.inspect_err(|e| warnings.push(format!("{what}: ignoring \"{within}{k}\": {e}"))).is_ok()
     });
+}
+
+/// Leave out what isn't set, and drop (and report) what makes no sense.
+pub fn clean_profile(p: &mut Map<String, Value>, what: &str, warnings: &mut Vec<String>) {
+    p.retain(|_, v| !v.is_null());
+    if let Some(Value::Object(font)) = p.get_mut("font") {
+        font.retain(|_, v| !v.is_null());
+        drop_bad::<Font>(font, what, "font.", warnings);
+    }
+    drop_bad::<Profile>(p, what, "", warnings);
 }
 
 fn resolve_profile(raw: Value, warnings: &mut Vec<String>) -> Profile {
@@ -478,6 +495,9 @@ pub fn guid_for(name: &str) -> String {
     format!("{{{}}}", uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, format!("sashlight:{name}").as_bytes()))
 }
 
+/// The `source` of those.
+const SHELLS: &str = "Sashlight.Shells";
+
 /// Profiles discovered on this machine, the counterpart of WT's dynamic profile generators.
 fn generated_profiles() -> Vec<Value> {
     let mut out = vec![];
@@ -499,7 +519,7 @@ fn generated_profiles() -> Vec<Value> {
         };
         // Apps get a bare PATH on macOS, and login shells complete it
         let line = if cfg!(target_os = "macos") && base != "elvish" { format!("{line} -l") } else { line.into() };
-        out.push(json!({ "guid": guid_for(base), "name": name, "commandline": line, "source": "Sashlight.Shells", "hidden": false }));
+        out.push(json!({ "guid": guid_for(base), "name": name, "commandline": line, "source": SHELLS, "hidden": false }));
     }
     out
 }
@@ -533,55 +553,84 @@ impl Settings {
     /// Load settings.json, creating it on first run.
     pub fn load() -> Self {
         let path = config_dir().join("settings.json");
+        let extensions = Arc::new(Extensions::load());
         let generated = generated_profiles();
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let t = first_run_text(&generated);
                 let _ = std::fs::create_dir_all(config_dir());
-                let mut s = Self::from_text(path.clone(), t.clone());
-                if let Err(e) = std::fs::write(&path, &t) {
-                    s.warnings.push(format!("Could not create {}: {e}", path.display()));
+                let mut s = Self::from_text_with(path.clone(), t.clone(), extensions);
+                match std::fs::write(&path, &t) {
+                    Ok(()) => s.add_new_profiles(&generated),
+                    Err(e) => s.warnings.push(format!("Could not create {}: {e}", path.display())),
                 }
-                remember_generated(&generated);
                 return s;
             }
             Err(e) => {
-                let mut s = Self::from_text(path.clone(), String::new());
+                let mut s = Self::from_text_with(path.clone(), String::new(), extensions);
                 s.warnings.push(format!("Could not read {}: {e}", path.display()));
                 s.broken = true;
                 return s;
             }
         };
-        let mut s = Self::from_text(path, text);
-        s.add_new_generated(&generated);
+        let mut s = Self::from_text_with(path, text, extensions);
+        s.add_new_profiles(&generated);
         s
     }
 
-    /// Append shells installed since last time. Ones the user deleted stay deleted.
-    fn add_new_generated(&mut self, generated: &[Value]) {
-        if !self.warnings.is_empty() || self.globals.disabled_profile_sources.iter().any(|s| s == "Sashlight.Shells") {
+    /// What extensions say about a profile in settings.json.
+    pub fn added_to(&self, item: &Value) -> Value {
+        let guid = self.extensions.guid_of(item).unwrap_or_default();
+        self.extensions.layer(&guid, &self.globals.disabled_profile_sources)
+    }
+
+    /// Append the shells and extensions installed since last time. Ones the user deleted stay deleted.
+    fn add_new_profiles(&mut self, shells: &[Value]) {
+        if self.broken {
             return;
         }
+        let off = &self.globals.disabled_profile_sources;
+        let mut all = self.extensions.entries(off);
+        if !off.iter().any(|s| s == SHELLS) {
+            all.splice(0..0, shells.iter().cloned());
+        }
         let known = crate::state::load().generated_profiles;
-        let fresh: Vec<&Value> = generated
-            .iter()
-            .filter(|g| {
-                let id = g["guid"].as_str().unwrap();
-                !known.iter().any(|k| k == id) && !self.profiles.iter().any(|p| p.guid == id)
-            })
-            .collect();
-        if !fresh.is_empty() && self.user.pointer("/profiles/list").is_some_and(Value::is_array) {
-            let mut user = self.user.clone();
-            user["profiles"]["list"].as_array_mut().unwrap().extend(fresh.into_iter().cloned());
+        let new = |g: &&Value| !known.iter().any(|k| g["guid"] == k.as_str());
+        let missing = |s: &Self| {
+            all.iter()
+                .filter(new)
+                .filter(|g| !s.profiles.iter().any(|p| p.guid.eq_ignore_ascii_case(g["guid"].as_str().unwrap())))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let mut user = self.user.clone();
+        let list = if user["profiles"].is_array() { user.get_mut("profiles") } else { user.pointer_mut("/profiles/list") };
+        let Some(Value::Array(list)) = list else { return };
+        let fresh = missing(self);
+        if !fresh.is_empty() {
+            list.extend(fresh);
             if let Err(e) = self.save(user) {
-                self.warnings.push(e);
+                // Windows that open together all do this, and one is first
+                if let Ok(t) = std::fs::read_to_string(&self.path) {
+                    *self = Self::from_text_with(self.path.clone(), t, self.extensions.clone());
+                }
+                if !missing(self).is_empty() {
+                    self.warnings.push(e);
+                }
             }
-            remember_generated(generated);
+        }
+        if all.iter().any(|g| new(&g)) {
+            remember_generated(&all);
         }
     }
 
+    #[cfg(test)]
     pub fn from_text(path: PathBuf, text: String) -> Self {
+        Self::from_text_with(path, text, Default::default())
+    }
+
+    pub fn from_text_with(path: PathBuf, text: String, extensions: Arc<Extensions>) -> Self {
         let mut warnings = vec![];
         let mut broken = true;
         let user = match parse_jsonc(&text) {
@@ -598,13 +647,18 @@ impl Settings {
                 json!({})
             }
         };
-        let mut s = Self::resolve(path, user, warnings);
+        let mut s = Self::resolve_with(path, user, warnings, extensions);
         s.text = text;
         s.broken = broken;
         s
     }
 
-    pub fn resolve(path: PathBuf, user: Value, mut warnings: Vec<String>) -> Self {
+    #[cfg(test)]
+    pub fn resolve(path: PathBuf, user: Value, warnings: Vec<String>) -> Self {
+        Self::resolve_with(path, user, warnings, Default::default())
+    }
+
+    pub fn resolve_with(path: PathBuf, user: Value, mut warnings: Vec<String>, extensions: Arc<Extensions>) -> Self {
         let mut defaults = parse_jsonc(DEFAULTS_JSON).expect("built-in defaults.json is valid");
         if cfg!(target_os = "macos") {
             let keys = parse_jsonc(MAC_KEYS_JSON).expect("built-in keys-macos.json is valid");
@@ -642,8 +696,20 @@ impl Settings {
                 continue;
             }
             let mut raw = base.clone();
+            let guid = extensions.guid_of(item).unwrap_or_default();
+            let off = &globals.disabled_profile_sources;
+            merge(&mut raw, &extensions.layer(&guid, off));
             merge(&mut raw, item);
             let mut p = resolve_profile(raw, &mut warnings);
+            if p.guid.is_empty() {
+                p.guid = guid;
+            }
+            // Hidden, as nothing says what it should run. One with a command of its own still works.
+            p.orphaned = p.source.as_ref().is_some_and(|s| {
+                let own = item.get("commandline").is_some_and(Value::is_string) && !off.contains(s);
+                !s.is_empty() && s != SHELLS && !own && !extensions.provides(&p.guid, off)
+            });
+            p.hidden |= p.orphaned;
             if p.name.is_empty() {
                 p.name = format!("Profile {}", i + 1);
             }
@@ -666,8 +732,16 @@ impl Settings {
         }
 
         let mut schemes: Vec<Scheme> = vec![];
-        for v in arr(&defaults, "schemes").chain(arr(&user, "schemes")) {
-            match Scheme::from_json(v) {
+        let own = arr(&user, "schemes").map(Scheme::from_json);
+        let builtin: Vec<_> = arr(&defaults, "schemes").map(Scheme::from_json).collect();
+        // Extensions can't replace a scheme
+        for s in builtin.iter().flatten().chain(extensions.enabled(&globals.disabled_profile_sources).flat_map(|e| &e.schemes)) {
+            if !schemes.iter().any(|e| e.name == s.name) {
+                schemes.push(s.clone());
+            }
+        }
+        for s in own {
+            match s {
                 Ok(s) => match schemes.iter_mut().find(|e| e.name == s.name) {
                     Some(e) => *e = s,
                     None => schemes.push(s),
@@ -689,8 +763,9 @@ impl Settings {
         if !globals.default_profile.is_empty() && !profiles.iter().any(|p| matches(p, &globals.default_profile)) {
             warnings.push("\"defaultProfile\" doesn't match any profile, so the first one is used".into());
         }
-        let actions = actions::build(&defaults, &user, &profiles, &schemes, &mut warnings);
-        Settings { path, text: String::new(), user, defaults, globals, profiles, schemes, actions, warnings, broken: false }
+        let extra = extensions.enabled(&globals.disabled_profile_sources).flat_map(|e| e.actions.iter().map(|a| (e.source.as_str(), a)));
+        let actions = actions::build(&defaults, extra, &user, &profiles, &schemes, &mut warnings);
+        Settings { path, text: String::new(), user, defaults, globals, profiles, schemes, actions, extensions, warnings, broken: false }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -777,7 +852,7 @@ impl Settings {
         }
         let text = patch_text(&self.text, &self.user, &new_user)?;
         write_atomic(&self.path, &text).map_err(|e| format!("Could not save {}: {e}", self.path.display()))?;
-        *self = Self::from_text(self.path.clone(), text);
+        *self = Self::from_text_with(self.path.clone(), text, self.extensions.clone());
         Ok(())
     }
 }

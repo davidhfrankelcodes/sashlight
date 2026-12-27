@@ -805,7 +805,7 @@ impl App {
 
     /// Use settings that were read again, unless they are the same or make no sense.
     pub fn take_settings(&mut self, ctx: &egui::Context, new: Settings) {
-        if new.text == self.settings.text && !new.broken {
+        if new.text == self.settings.text && new.extensions == self.settings.extensions && !new.broken {
             return;
         }
         if new.broken && !self.settings.broken {

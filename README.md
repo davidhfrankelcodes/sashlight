@@ -181,6 +181,28 @@ Hiding needs Hyprland with a Lua config. Tiling compositors don't show the minim
 set `windowButtons` to `always`. On other desktops windows are minimized as usual. In GNOME, clicking
 the icon opens its menu.
 
+## Extensions
+
+Programs can add profiles, color schemes and commands, and change profiles, with the same
+[JSON fragments](https://learn.microsoft.com/windows/terminal/json-fragment-extensions) as in Windows
+Terminal. They go in a folder with the program's name, for one user or for everyone:
+
+    ~/.local/share/sashlight/fragments/{app-name}/{file-name}.json
+    /usr/share/sashlight/fragments/{app-name}/{file-name}.json
+
+```json
+{
+    "profiles": [
+        { "name": "Database", "commandline": "psql", "icon": "database.svg" },
+        { "updates": "{guid of a profile}", "colorScheme": "Campbell" }
+    ]
+}
+```
+
+Icons and background images can be in the same folder. Your own settings always win, and extensions
+can't bind keys. The Extensions page of the settings lists what each one does, and turns it off. New
+ones show up in the next window you open; a profile you delete stays deleted.
+
 ## Shell integration
 
 Prompt marks, "select command output", pass/fail ticks on the scrollbar and suggestions from
@@ -226,7 +248,7 @@ aren't saved: when a window comes back with its text, there is empty space where
 
 ## Not the same as Windows Terminal
 
-Missing so far: `globalSummon` for windows other than the quake one, custom pixel shaders, and JSON fragment extensions.
+Missing so far: `globalSummon` for windows other than the quake one, and custom pixel shaders.
 
 Different on Linux: blur behind a translucent window comes from your compositor;
 Wayland doesn't let a window place itself or, outside of the compositor's own menus, stay on top; each window is its own process.
