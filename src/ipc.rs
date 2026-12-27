@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -55,13 +55,23 @@ impl Window {
 
 /// Live windows, most recently focused first. Leftovers from crashes are cleaned up.
 pub fn windows() -> Vec<Window> {
+    windows_in(&dir())
+}
+
+fn windows_in(dir: &Path) -> Vec<Window> {
     let mut out = vec![];
-    for e in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
-        let p = e.path();
-        if p.extension().is_none_or(|x| x != "json") {
+    // Not the info files: those are replaced all the time, and a folder may be listed without a file
+    // that is being replaced
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let sock = e.path();
+        if sock.extension().is_none_or(|x| x != "sock") {
             continue;
         }
-        let sock = p.with_extension("sock");
+        let p = sock.with_extension("json");
+        if !p.exists() {
+            // It is only just starting, and may not listen yet
+            continue;
+        }
         if UnixStream::connect(&sock).is_err() {
             let _ = std::fs::remove_file(&p);
             let _ = std::fs::remove_file(&sock);
@@ -313,6 +323,38 @@ mod tests {
                 let text = std::fs::read_to_string(&file).unwrap();
                 assert!(serde_json::from_str::<Value>(&text).is_ok(), "read {text:?}");
             }
+        });
+    }
+
+    #[test]
+    fn busy_windows_are_always_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _socks: Vec<_> = (1..=8).map(|i| UnixListener::bind(tmp.path().join(format!("{i}.sock"))).unwrap()).collect();
+        let server = |i: u64| Server {
+            id: i,
+            key: i as u32,
+            name: String::new(),
+            title: String::new(),
+            temporary: false,
+            focused: 0,
+            base: tmp.path().join(i.to_string()),
+            inbox: Default::default(),
+        };
+        let done = AtomicU32::new(0);
+        let mut all: Vec<_> = (1..=8).map(server).collect();
+        all.iter_mut().for_each(Server::announce);
+        std::thread::scope(|t| {
+            for s in &mut all {
+                let done = &done;
+                t.spawn(move || {
+                    while done.load(Relaxed) == 0 {
+                        s.announce()
+                    }
+                });
+            }
+            let missed = (0..60).filter(|_| windows_in(tmp.path()).len() != 8).count();
+            done.store(1, Relaxed);
+            assert_eq!(missed, 0);
         });
     }
 

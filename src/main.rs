@@ -177,6 +177,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// All of them, in the points that windows are placed in.
+fn monitors(w: &winit::window::Window) -> Vec<egui::Rect> {
+    let of = |m: winit::monitor::MonitorHandle| {
+        // X11 has the same pixels everywhere, and macOS the same points
+        let scale = if cfg!(target_os = "macos") { m.scale_factor() } else { w.scale_factor() };
+        let (p, s) = (m.position().to_logical::<f32>(scale), m.size().to_logical::<f32>(scale));
+        egui::Rect::from_min_size(egui::pos2(p.x, p.y), egui::vec2(s.width, s.height))
+    };
+    w.available_monitors().map(of).filter(|r| r.is_positive()).collect()
+}
+
 fn on_x11(is_quake: bool) -> bool {
     let set = |k| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     cfg!(target_os = "linux") && set("DISPLAY") && (!set("WAYLAND_DISPLAY") && !set("WAYLAND_SOCKET") || is_quake && quake::through_x11())
@@ -323,6 +334,9 @@ fn prepare(
         // Elsewhere the desktop says that the window is maximized before it gets fitted
         let sized = matches!(origin, Origin::Nothing) && !is_quake && !(cfg!(target_os = "macos") && maximized);
         let mut app = app::App::new(&cc.egui_ctx, engine, settings, bridge, server, cli.actions, cli.focus || is_quake, origin);
+        if let Some(w) = cc.winit_window() {
+            app.stay_on(&monitors(w));
+        }
         // Safe: eframe drops the app before the window
         app.activator = unsafe { activate::Activator::new(cc) };
         if sized && !app.restored {

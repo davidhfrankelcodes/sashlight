@@ -349,6 +349,9 @@ pub fn open_described(v: &Value, near: Option<egui::Pos2>) {
 struct Hosted(App, Rc<Cell<bool>>);
 
 impl eframe::App for Hosted {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.0.raw_input_hook(ctx, raw);
+    }
     fn logic(&mut self, ctx: &egui::Context, f: &mut eframe::Frame) {
         self.0.logic(ctx, f);
     }
