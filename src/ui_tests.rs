@@ -1912,3 +1912,58 @@ fn random_input_never_panics() {
         assert!(!bad(&mut u), "scrolled past the history after drawing {step}: {last}");
     }
 }
+
+#[test]
+fn extensions_can_be_looked_at_and_turned_off() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("Helper")).unwrap();
+    let file = r##"{ "profiles": [ { "name": "Helper shell", "commandline": "cat", "historySize": 77 }, { "updates": "{1}", "tabColor": "#00FF00" }, {} ],
+        "actions": [ { "command": { "action": "sendInput", "input": "hi" }, "name": "Say hi" } ] }"##;
+    std::fs::write(d.path().join("Helper/a.json"), file).unwrap();
+    let x = Arc::new(crate::extensions::Extensions::from_dirs(&[d.path().into()]));
+    let mut u = start(json!({}));
+    let ctx = u.h.ctx.clone();
+    let (path, mut user) = (u.app().settings.path.clone(), u.app().settings.user.clone());
+    user["profiles"]["list"].as_array_mut().unwrap().extend(x.entries(&[]));
+    let text = user.to_string();
+    std::fs::write(&path, &text).unwrap();
+    u.app().take_settings(&ctx, Settings::from_text_with(path, text, x));
+    assert_eq!(u.app().settings.profiles[0].tab_color, Some(crate::settings::Color(0, 255, 0, 255)));
+
+    u.press("ctrl+,");
+    u.click("Helper shell");
+    assert!(u.h.query_by_label_contains("comes from the extension \"Helper\"").is_some());
+    // A copy has to work without the extension
+    u.click("Add a new profile");
+    u.click("Duplicate Helper shell");
+    let copy = u.app().settings_ui.draft["profiles"]["list"][3].clone();
+    assert_eq!((&copy["name"], &copy["commandline"], &copy["historySize"]), (&json!("Helper shell (copy)"), &json!("cat"), &json!(77)));
+    assert!(copy.get("source").is_none() && copy["guid"] != x_guid(&u.app().settings));
+    u.click("Discard changes");
+
+    u.click("Extensions");
+    u.shot("extensions");
+    for t in ["Adds profiles: Helper shell", "Changes profiles: Shell", "Adds commands: Say hi", "a.json: a profile has neither"] {
+        assert!(u.h.query_by_label_contains(t).is_some(), "{t}");
+    }
+    u.h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Helper").click();
+    u.steps(4);
+    u.click("Save");
+    let s = &u.app().settings;
+    assert_eq!(s.globals.disabled_profile_sources, ["Helper"]);
+    assert_eq!((s.profiles[0].tab_color, s.visible_profiles().count()), (None, 2));
+    assert!(!s.actions.commands.iter().any(|c| c.name == "Say hi"));
+    u.click("Helper shell");
+    assert!(u.h.query_by_label_contains("so it is hidden").is_some());
+    // And on again, which leaves no trace
+    u.click("Extensions");
+    u.h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Helper").click();
+    u.steps(4);
+    u.click("Save");
+    assert!(u.app().settings.user.get("disabledProfileSources").is_none());
+    assert_eq!(u.app().settings.visible_profiles().count(), 3);
+}
+
+fn x_guid(s: &Settings) -> Value {
+    s.profiles[2].guid.clone().into()
+}

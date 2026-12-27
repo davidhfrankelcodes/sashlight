@@ -24,6 +24,7 @@ enum Page {
     Schemes,
     NewTabMenu,
     Actions,
+    Extensions,
     Defaults,
     Profile(usize),
     AddProfile,
@@ -464,7 +465,8 @@ impl SettingsUi {
         }
         self.resolved = None;
         // Still bound by the defaults? Then unbind it explicitly.
-        let r = Settings::resolve(Default::default(), self.draft.clone(), vec![]);
+        let extensions = self.resolved.as_ref().map(|r| r.extensions.clone()).unwrap_or_default();
+        let r = Settings::resolve_with(Default::default(), self.draft.clone(), vec![], extensions);
         if !found || r.actions.lookup(chord.mods, std::slice::from_ref(&chord.key)).is_some() {
             push(&mut self.draft, "keybindings", json!({ "id": null, "keys": chord.to_setting() }));
         }
@@ -479,8 +481,8 @@ impl SettingsUi {
         dark: bool,
     ) -> Option<Outcome> {
         let mut out = None;
-        if self.resolved.as_ref().is_none_or(|r| r.user != self.draft) {
-            self.resolved = Some(Settings::resolve(current.path.clone(), self.draft.clone(), vec![]));
+        if self.resolved.as_ref().is_none_or(|r| r.user != self.draft || r.extensions != current.extensions) {
+            self.resolved = Some(Settings::resolve_with(current.path.clone(), self.draft.clone(), vec![], current.extensions.clone()));
         }
         let resolved = self.resolved.clone().unwrap();
         if self.fonts.is_empty() {
@@ -537,6 +539,7 @@ impl SettingsUi {
                         (Page::Schemes, "Color schemes"),
                         (Page::NewTabMenu, "New tab menu"),
                         (Page::Actions, "Actions"),
+                        (Page::Extensions, "Extensions"),
                     ] {
                         self.nav(ui, p, l, l, 0.0);
                     }
@@ -572,9 +575,10 @@ impl SettingsUi {
                             Page::Schemes => self.schemes_page(ui, &resolved),
                             Page::NewTabMenu => self.menu_page(ui, &resolved),
                             Page::Actions => self.actions_page(ui, &resolved),
+                            Page::Extensions => self.extensions_page(ui, &resolved),
                             Page::Defaults => self.profile_page(ui, None, &resolved, engine, dark),
                             Page::Profile(i) => self.profile_page(ui, Some(i), &resolved, engine, dark),
-                            Page::AddProfile => self.add_page(ui),
+                            Page::AddProfile => self.add_page(ui, &resolved),
                         }
                     });
                 });
@@ -656,6 +660,9 @@ impl SettingsUi {
         {
             merge(&mut base, d);
         }
+        if let Layer::Profile(i) = l {
+            merge(&mut base, &r.added_to(&profile_list(&self.draft)[*i]));
+        }
         get(&base, path).cloned().unwrap_or(Value::Null)
     }
 
@@ -714,6 +721,7 @@ impl SettingsUi {
                     self.page = Page::Startup;
                     return;
                 };
+                merge(&mut raw, &r.added_to(&p));
                 merge(&mut raw, &p);
                 p["name"].as_str().unwrap_or("Unnamed").into()
             }
@@ -721,6 +729,18 @@ impl SettingsUi {
         ui.heading(title);
         if index.is_none() {
             ui.weak("These settings apply to every profile that doesn't set its own.");
+        }
+        if let Some(p) =
+            index.and_then(|i| r.profiles.iter().find(|p| Some(&p.guid) == r.extensions.guid_of(&profile_list(&self.draft)[i]).as_ref()))
+            && let Some(source) = &p.source
+        {
+            if p.orphaned {
+                ui.weak(format!(
+                    "This profile comes from the extension \"{source}\", which isn't installed or is turned off, so it is hidden."
+                ));
+            } else if r.extensions.provides(&p.guid, &r.globals.disabled_profile_sources) {
+                ui.weak(format!("This profile comes from the extension \"{source}\". What you change here stays yours."));
+            }
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -735,13 +755,14 @@ impl SettingsUi {
                     self.field(ui, layer.clone(), f, r);
                 }
                 if let Some(i) = index {
-                    self.profile_buttons(ui, i);
+                    self.profile_buttons(ui, i, r);
                 }
             }
             Section::Appearance => {
                 let p: Profile = {
-                    let user = json!({ "profiles": { "list": [raw] }, "schemes": self.draft.get("schemes").cloned().unwrap_or(json!([])) });
-                    Settings::resolve(Default::default(), user, vec![]).profiles.remove(0)
+                    let user = json!({ "profiles": { "list": [raw] }, "schemes": self.draft.get("schemes").cloned().unwrap_or(json!([])),
+                        "disabledProfileSources": r.globals.disabled_profile_sources });
+                    Settings::resolve_with(Default::default(), user, vec![], r.extensions.clone()).profiles.remove(0)
                 };
                 self.preview(ui, &p, r, engine, dark);
                 for f in P_APPEARANCE {
@@ -756,15 +777,11 @@ impl SettingsUi {
         }
     }
 
-    fn profile_buttons(&mut self, ui: &mut Ui, i: usize) {
+    fn profile_buttons(&mut self, ui: &mut Ui, i: usize, r: &Settings) {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if ui.button("Duplicate").clicked() {
-                let mut p = profile_list(&self.draft)[i].clone();
-                p["name"] = format!("{} (copy)", p["name"].as_str().unwrap_or("Profile")).into();
-                p["guid"] = new_guid();
-                p.as_object_mut().unwrap().shift_remove("source");
-                self.add_profile(p);
+                self.add_profile(copy_of(&profile_list(&self.draft)[i], r));
             }
             let red = Color32::from_rgb(0xC4, 0x2B, 0x1C);
             if !self.confirm_delete {
@@ -799,7 +816,7 @@ impl SettingsUi {
         self.section = Section::General;
     }
 
-    fn add_page(&mut self, ui: &mut Ui) {
+    fn add_page(&mut self, ui: &mut Ui, r: &Settings) {
         ui.heading("Add a new profile");
         ui.add_space(8.0);
         if ui.button("+  New empty profile").clicked() {
@@ -811,11 +828,7 @@ impl SettingsUi {
         for p in profile_list(&self.draft).to_vec() {
             let name = p["name"].as_str().unwrap_or("Unnamed").to_string();
             if ui.button(format!("Duplicate {name}")).clicked() {
-                let mut p = p;
-                p["name"] = format!("{name} (copy)").into();
-                p["guid"] = new_guid();
-                p.as_object_mut().unwrap().shift_remove("source");
-                self.add_profile(p);
+                self.add_profile(copy_of(&p, r));
                 return;
             }
         }
@@ -853,7 +866,8 @@ impl SettingsUi {
         self.scheme = s.name.clone();
         let user_index =
             self.draft.get("schemes").and_then(Value::as_array).and_then(|a| a.iter().position(|v| v["name"] == s.name.as_str()));
-        let builtin = crate::settings::arr(&r.defaults, "schemes").any(|v| v["name"] == s.name.as_str());
+        let builtin = crate::settings::arr(&r.defaults, "schemes").any(|v| v["name"] == s.name.as_str())
+            || r.extensions.enabled(&r.globals.disabled_profile_sources).any(|e| e.schemes.iter().any(|o| o.name == s.name));
 
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("scheme").selected_text(&s.name).width(240.0).height(400.0).show_ui(ui, |ui| {
@@ -1055,11 +1069,76 @@ impl SettingsUi {
             self.remove_binding(&c);
         }
     }
+
+    fn extensions_page(&mut self, ui: &mut Ui, r: &Settings) {
+        ui.heading("Extensions");
+        ui.weak("Other programs can add profiles, color schemes and commands. Your own settings win over theirs.");
+        ui.add_space(8.0);
+        let off = &r.globals.disabled_profile_sources;
+        let mut toggled = None;
+        for e in &r.extensions.0 {
+            let was = !off.contains(&e.source);
+            let mut on = was;
+            card(ui, |ui| {
+                ui.checkbox(&mut on, RichText::new(&e.source).strong());
+                let name = |(g, v): &(String, Value)| {
+                    let known = r.find_profile(g).map(|p| p.name.clone());
+                    known.or_else(|| v["name"].as_str().map(String::from)).unwrap_or_else(|| g.clone())
+                };
+                let actions = e.actions.iter().map(|a| a["name"].as_str().map_or_else(|| crate::actions::title(a), String::from));
+                for (what, list) in [
+                    ("Adds profiles", e.profiles.iter().map(name).collect::<Vec<_>>()),
+                    ("Changes profiles", e.updates.iter().map(name).collect()),
+                    ("Adds color schemes", e.schemes.iter().map(|s| s.name.clone()).collect()),
+                    ("Adds commands", actions.collect()),
+                ] {
+                    if !list.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(format!("{what}: {}", list.join(", "))).small().weak()).wrap());
+                    }
+                }
+                for p in &e.problems {
+                    ui.add(egui::Label::new(RichText::new(p).small().color(Color32::from_rgb(0xE0, 0x80, 0x30))).wrap());
+                }
+            });
+            if on != was {
+                toggled = Some((e.source.clone(), on));
+            }
+        }
+        if r.extensions.0.is_empty() {
+            ui.label("None are installed.");
+        }
+        ui.add_space(8.0);
+        ui.weak("They are read from the JSON files in these folders, each in a folder with the program's name:");
+        for d in crate::extensions::dirs() {
+            ui.add(egui::Label::new(RichText::new(d.to_string_lossy()).small().monospace()).wrap());
+        }
+        if let Some((source, on)) = toggled {
+            let mut list: Vec<String> = off.iter().filter(|s| **s != source).cloned().collect();
+            if !on {
+                list.push(source);
+            }
+            if list.is_empty() {
+                unset(&mut self.draft, "disabledProfileSources");
+            } else {
+                set(&mut self.draft, "disabledProfileSources", list.into());
+            }
+        }
+    }
 }
 
 fn profile_list(v: &Value) -> &[Value] {
     let p = v.get("profiles");
     p.and_then(Value::as_array).or_else(|| p?.get("list")?.as_array()).map_or(&[], |a| a.as_slice())
+}
+
+/// A profile of the user's own that starts out the same, with what an extension says written out.
+fn copy_of(p: &Value, r: &Settings) -> Value {
+    let mut out = r.added_to(p);
+    merge(&mut out, p);
+    out["name"] = format!("{} (copy)", out["name"].as_str().unwrap_or("Profile")).into();
+    out["guid"] = new_guid();
+    out.as_object_mut().unwrap().shift_remove("source");
+    out
 }
 
 fn new_guid() -> Value {

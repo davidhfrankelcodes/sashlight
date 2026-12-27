@@ -9,6 +9,7 @@ mod appearance;
 mod boxdraw;
 mod cli;
 mod clip;
+mod extensions;
 mod icon;
 mod input;
 mod ipc;

@@ -89,7 +89,7 @@ mod tests {
     fn folders_matches_and_remaining() {
         let s = Settings::from_text(
             "/x".into(),
-            r#"{ "profiles": { "list": [ { "name": "A" }, { "name": "B", "source": "S" }, { "name": "C" }, { "name": "D" }, { "name": "H", "hidden": true } ] },
+            r#"{ "profiles": { "list": [ { "name": "A" }, { "name": "B", "source": "S", "commandline": "sh" }, { "name": "C" }, { "name": "D" }, { "name": "H", "hidden": true } ] },
                  "newTabMenu": [ { "type": "profile", "profile": "C" }, { "type": "separator" },
                    { "type": "folder", "name": "F", "entries": [ { "type": "matchProfiles", "source": "S" }, { "type": "action", "id": "Terminal.FindText" } ] },
                    { "type": "folder", "name": "empty", "entries": [] }, { "type": "remainingProfiles" } ] }"#.into(),
