@@ -90,7 +90,9 @@ def button(w, which):
 
 
 def opening():
-    w = fresh()
+    fresh()
+    # It takes a moment, right after the desktop has started
+    w = until(lambda: (m := mine()) and m[0]["focus"] and m[0]) or steady()
     picture("first")
     check("a new window has the focus", w["focus"], w)
     size = answer("stty size")
@@ -221,7 +223,11 @@ def closing():
 def main():
     global desktop
     began = time.monotonic()
-    desktop = ALL[os.environ["DESKTOP"]]()
+    try:
+        desktop = ALL[os.environ["DESKTOP"]]()
+    except Exception:
+        traceback.print_exc(file=sys.stdout)
+        return True
     print(f"started after {time.monotonic() - began:.0f} s")
     for part in (opening, moving, sizes, minimizing, clipboard, tabs, quake, restoring, closing):
         try:

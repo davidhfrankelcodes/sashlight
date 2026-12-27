@@ -50,6 +50,17 @@ def find_xwayland(authority):
     """Quake mode needs it, as Wayland doesn't let windows choose their place."""
     sockets = until(lambda: glob.glob("/tmp/.X11-unix/X*"))
     os.environ |= {"DISPLAY": ":" + sockets[0].rsplit("X", 1)[1], "XAUTHORITY": "".join(glob.glob(authority)[:1])}
+    # Even a refusal shows that it is there. GNOME only starts it now
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(30)
+        s.connect(sockets[0])
+        s.sendall(struct.pack("<BxHHHHxx", ord("l"), 11, 0, 0, 0))
+        began = time.monotonic()
+        try:
+            answered = s.recv(1)
+        except TimeoutError:
+            answered = b""
+    print(f"Xwayland {'answered' if answered else 'did NOT answer'} after {time.monotonic() - began:.1f} s")
 
 
 class Desktop:
@@ -89,7 +100,7 @@ class Desktop:
 
     def drag(self, x, y, x2, y2, hold=0):
         path = [("move", x + (x2 - x) * i / 15, y + (y2 - y) * i / 15) for i in range(1, 16)]
-        self.do([("move", x, y), ("wait", 40), ("button", 1)] + path + [("wait", hold), ("button", 0)])
+        self.do([("move", x, y), ("wait", 40), ("button", 1), ("wait", 100)] + path + [("wait", hold), ("button", 0)])
 
 
 class Gnome(Desktop):
@@ -111,10 +122,22 @@ class Gnome(Desktop):
 
         if not until(ready, 60):
             raise RuntimeError("GNOME did not start")
-        until(lambda: self.js("Main.overview.hide(); return !Main.overview.visible"))
-        # The shell keeps the pointer until the first click
+        self.let_go()
+        # The shell keeps the pointer until the first click. On a slow computer that is a long one, which opens a menu
         self.click(5, 700)
+        self.let_go()
         find_xwayland(f"{RUNTIME}/.mutter-Xwaylandauth*")
+
+    def let_go(self):
+        """Close what keeps the keys from windows: that menu, and the overview, which may open late."""
+        close = "Main.overview.hide(); Main.layoutManager._bgManagers.forEach(m => m.backgroundActor._backgroundMenu?.close())"
+
+        def free():
+            return self.js(f"{close}; return !Main.modalCount && !Main.overview.visible")
+
+        # Twice, as something may be about to open
+        if not (until(free) and (time.sleep(0.5) or until(free))):
+            raise RuntimeError("GNOME keeps the focus to itself")
 
     def js(self, code):
         call = ["gdbus", "call", "--session", "--timeout", "60", "-d", "test.Helper", "-o", "/test/Helper", "-m", "test.Helper.Run"]
@@ -144,7 +167,7 @@ class Gnome(Desktop):
 
     def copy(self, text):
         subprocess.run(["wl-copy"], input=text, text=True, stdout=subprocess.DEVNULL, timeout=10)
-        # It may need the focus for that, for a moment
+        # It may take the focus for that, for a moment
         time.sleep(1)
 
     def pasted(self):
