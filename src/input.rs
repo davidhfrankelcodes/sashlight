@@ -20,6 +20,8 @@ pub struct KeyEv {
     pub pressed: bool,
     pub repeat: bool,
     pub numpad: bool,
+    /// Option was held to type this character, on macOS. It isn't Alt then, except in shortcuts.
+    pub typed_by_alt: bool,
     /// egui received this key too, because a text field or dialog had focus.
     pub shared: bool,
 }
@@ -30,6 +32,8 @@ pub struct Bridge {
     pub capture: AtomicBool,
     pub keys: Mutex<Vec<KeyEv>>,
     pub ctx: Mutex<Option<egui::Context>>,
+    #[cfg(target_os = "macos")]
+    pub option_as_alt: Mutex<crate::settings::OptionAsAlt>,
 }
 
 impl Bridge {
@@ -48,6 +52,8 @@ pub struct Wrapper<A> {
     pub inner: A,
     pub bridge: Arc<Bridge>,
     pub mods: ModifiersState,
+    /// Whether an Option key is held that types characters, on macOS.
+    pub alt_types: bool,
 }
 
 impl<A: winit::application::ApplicationHandler<eframe::UserEvent>> winit::application::ApplicationHandler<eframe::UserEvent>
@@ -80,7 +86,9 @@ impl<A: winit::application::ApplicationHandler<eframe::UserEvent>> winit::applic
             // Synthetic presses replay keys held while focus moved here. They weren't typed at us.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 let capture = self.bridge.capture.load(Ordering::Relaxed);
+                let is_text = matches!(event.logical_key, Key::Character(_) | Key::Named(NamedKey::Space));
                 self.bridge.push(KeyEv {
+                    typed_by_alt: self.alt_types && is_text && !self.mods.control_key() && !self.mods.super_key(),
                     key: event.logical_key.clone(),
                     base: event.key_without_modifiers(),
                     code: match event.physical_key {
@@ -203,7 +211,7 @@ impl KeyEv {
             Key::Character(c) => Key::Character(c.to_lowercase().into()),
             k => k.clone(),
         };
-        KeyEv { base, key, code: None, text, mods, pressed: true, repeat: false, numpad: false, shared: false }
+        KeyEv { base, key, code: None, text, mods, pressed: true, repeat: false, numpad: false, typed_by_alt: false, shared: false }
     }
 }
 
@@ -264,6 +272,19 @@ fn control_byte(c: char) -> Option<u8> {
 
 /// The bytes to send for a key, or `None` if it has none.
 pub fn encode(k: &KeyEv, mode: TermMode) -> Option<Vec<u8>> {
+    let mut plain;
+    let k = if k.mods.alt {
+        plain = k.clone();
+        plain.mods.alt = !k.typed_by_alt;
+        // Option+space is a space that can't be told from a normal one, but breaks commands. It is easily
+        // typed by accident after a symbol that needs Option
+        if k.key == Key::Named(NamedKey::Space) && k.text.as_deref() == Some("\u{a0}") {
+            plain.text = Some(" ".into());
+        }
+        &plain
+    } else {
+        k
+    };
     if mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL)
         && let Some(r) = encode_kitty(k, mode)
     {
@@ -512,6 +533,24 @@ mod tests {
         assert_eq!(enc(&up, d | TermMode::REPORT_EVENT_TYPES), "\x1b[97;5:3u");
         let all = d | TermMode::REPORT_ALL_KEYS_AS_ESC | TermMode::REPORT_ASSOCIATED_TEXT;
         assert_eq!(enc(&ch("a", ""), all), "\x1b[97;;97u");
+    }
+
+    #[test]
+    fn option_types_characters() {
+        // Option+L on a German Mac
+        let mut k = ch("@", "a");
+        (k.base, k.typed_by_alt) = (Key::Character("l".into()), true);
+        assert_eq!(enc(&k, TermMode::NONE), "@");
+        assert_eq!(enc(&k, TermMode::DISAMBIGUATE_ESC_CODES), "@");
+        let all = TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC | TermMode::REPORT_ASSOCIATED_TEXT;
+        assert_eq!(enc(&k, all), "\x1b[108;;64u");
+        // A shortcut for Alt+L still goes first
+        assert!(k.mods.alt && k.names().contains(&"l".to_string()));
+        let mut k = nk(NamedKey::Space, "a");
+        (k.text, k.typed_by_alt) = (Some("\u{a0}".into()), true);
+        assert_eq!(enc(&k, TermMode::NONE), " ");
+        k.typed_by_alt = false;
+        assert_eq!(enc(&k, TermMode::NONE), "\x1b ");
     }
 
     #[test]

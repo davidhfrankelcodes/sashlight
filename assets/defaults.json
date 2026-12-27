@@ -19,6 +19,7 @@
     "wordDelimiters": " /\\()\"'-.,:;<>~!@#$%^&*|+=[]{}~?\u2502",
     "tabSwitcherMode": "inOrder",
     "focusFollowMouse": false,
+    "macOptionAsAlt": "auto",
     "scrollToZoom": true,
     "scrollToChangeOpacity": true,
     "experimental.detectURLs": true,

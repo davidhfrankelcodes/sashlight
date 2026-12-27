@@ -131,6 +131,19 @@ const INTERACTION: &[Field] = &[
         "How Ctrl+Tab moves between tabs.",
         Enum(&[("inOrder", "In tab strip order"), ("mru", "Most recently used")]),
     ),
+    #[cfg(target_os = "macos")]
+    Field(
+        "macOptionAsAlt",
+        "Option keys that work as Alt",
+        "The others type characters, such as @ or €.",
+        Enum(&[
+            ("auto", "Left, unless the keyboard layout needs Option for symbols"),
+            ("left", "Left"),
+            ("right", "Right"),
+            ("both", "Both"),
+            ("none", "None"),
+        ]),
+    ),
     Field("searchWebDefaultQueryUrl", "Web search URL", "%s is replaced with the selected text.", Text("")),
     Field("warning.confirmCloseAllTabs", "Warn when closing more than one tab", "", Bool),
     Field("warning.largePaste", "Warn when pasting more than 5 KiB", "", Bool),

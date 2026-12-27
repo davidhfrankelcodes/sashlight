@@ -68,6 +68,7 @@ enum_default!(LaunchMode { Default = "default", Maximized = "maximized", Fullscr
 enum_default!(FirstWindow { DefaultProfile = "defaultProfile", Persisted = "persistedWindowLayout" | "persistedLayout", PersistedContent = "persistedLayoutAndContent" });
 enum_default!(Windowing { UseNew = "useNew", AnyExisting = "useAnyExisting", Existing = "useExisting" });
 enum_default!(TabPosition { AfterLast = "afterLastTab", AfterCurrent = "afterCurrentTab" });
+enum_default!(OptionAsAlt { Auto = "auto", Left = "left", Right = "right", Both = "both", None = "none" });
 enum_default!(TabSwitcher { InOrder = "inOrder", Mru = "mru", Disabled = "disabled" });
 enum_default!(TabWidth { Equal = "equal", TitleLength = "titleLength", Compact = "compact" });
 enum_default!(WindowButtons { Automatic = "automatic", Always = "always", Never = "never" });
@@ -99,6 +100,8 @@ pub struct Globals {
     #[serde(alias = "useTabSwitcher")]
     pub tab_switcher_mode: TabSwitcher,
     pub focus_follow_mouse: bool,
+    /// On macOS, which Option keys are Alt. The others type characters.
+    pub mac_option_as_alt: OptionAsAlt,
     pub scroll_to_zoom: bool,
     pub scroll_to_change_opacity: bool,
     #[serde(rename = "experimental.detectURLs")]

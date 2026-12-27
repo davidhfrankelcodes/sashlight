@@ -362,7 +362,7 @@ fn run(
     let event_loop = event_loop.build()?;
     let inner =
         eframe::create_native("sashlight", options(viewport), Box::new(move |cc| Ok(Box::new(create(cc, app_bridge)?))), &event_loop);
-    let mut wrapper = input::Wrapper { inner, bridge, mods: Default::default() };
+    let mut wrapper = input::Wrapper { inner, bridge, mods: Default::default(), alt_types: false };
     event_loop.run_app(&mut wrapper)?;
     Ok(())
 }
