@@ -215,6 +215,22 @@ def tabs():
     picture("tabs")
 
 
+def notifications():
+    if not hasattr(desktop, "click_notification"):
+        return
+    a = fresh()
+    shell = answer("echo $BASHPID; echo $$").split()[-1]
+    said = "UnVuIHRlc3RzPw=="  # Run tests?
+    desktop.type(f"sleep 4; printf '\\033]7501;state=blocked:kind=permission:msg={said}\\033\\\\'\n")
+    desktop.key("ctrl", "shift", "t")
+    start("sashlight -w new", "sashlight")
+    until(lambda: any(w["focus"] and w["pid"] != a["pid"] for w in mine()))
+    check("a program that needs the user sends a notification", desktop.click_notification("Run tests?"))
+    check("clicking it leads to its window", until(lambda: any(w["focus"] and w["pid"] == a["pid"] for w in mine())), mine())
+    check("and to its tab", (got := answer("echo $$")) == shell, shell, got)
+    picture("notification")
+
+
 def quake():
     quit_all()
     start("sashlight --quake", "sashlight")
@@ -255,7 +271,7 @@ def main():
         traceback.print_exc(file=sys.stdout)
         return True
     print(f"started after {time.monotonic() - began:.0f} s")
-    for part in (opening, moving, sizes, minimizing, clipboard, tabs, quake, restoring, closing):
+    for part in (opening, moving, sizes, minimizing, clipboard, tabs, notifications, quake, restoring, closing):
         try:
             part()
         except Exception:

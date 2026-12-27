@@ -210,8 +210,7 @@ impl KeyEv {
         out
     }
 
-    /// A press built from its parts, for tests and `sendKeys`-style driving.
-    #[cfg(test)]
+    /// A press built from its parts.
     pub fn press(key: Key, mods: Mods) -> Self {
         let text = match &key {
             Key::Character(c) => Some(c.to_string()),

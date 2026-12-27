@@ -59,6 +59,8 @@ pub struct Pane {
     pub search: Option<Search>,
     pub block_mode: bool,
     pub bell: Option<Instant>,
+    /// When we last sent a notification about its status.
+    pub told: Option<(Instant, crate::status::State)>,
     mark: Option<MarkMode>,
     clicks: (u8, Instant, Point),
     selecting: bool,
@@ -168,6 +170,7 @@ impl Pane {
             search: None,
             block_mode: false,
             bell: None,
+            told: None,
             mark: None,
             clicks: (0, now, Point::default()),
             selecting: false,
@@ -450,6 +453,13 @@ impl Pane {
             self.session.auto_mark();
         }
         self.send(bytes);
+    }
+
+    /// Whether it runs a coding agent, which reads pictures from the clipboard itself when it gets ctrl+v.
+    pub fn takes_pictures(&self) -> bool {
+        const AGENTS: &[&str] = &["claude", "codex", "gemini", "opencode"];
+        let is_one = |name: &str| AGENTS.iter().any(|a| name.starts_with(a));
+        self.session.shared.status.lock().unwrap().apps().any(is_one) || self.session.foreground().is_some_and(|n| is_one(&n))
     }
 
     pub fn wants_releases(&self) -> bool {

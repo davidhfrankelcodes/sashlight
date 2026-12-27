@@ -198,6 +198,15 @@ impl App {
             },
             "paste" => {
                 if let Some(t) = clip::get(ctx) {
+                    if t.is_empty() {
+                        // It may be a picture
+                        let ctrl_v = KeyEv::press(Key::Character("v".into()), Mods { ctrl: true, ..Default::default() });
+                        self.each_target(|p| {
+                            if p.takes_pictures() {
+                                p.key(&ctrl_v);
+                            }
+                        });
+                    }
                     self.paste(t);
                 }
             }

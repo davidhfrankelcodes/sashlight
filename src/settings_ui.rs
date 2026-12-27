@@ -187,6 +187,12 @@ const APPEARANCE: &[Field] = &[
         if MAC { "Choose it from the icon there to bring it back." } else { "Hiding needs Hyprland. Elsewhere it is minimized as usual." },
         Bool,
     ),
+    Field(
+        "programStatusNotifications",
+        "Notify when a program needs you or has finished",
+        "For programs that tell the terminal, such as Claude Code, while you are in another tab or window.",
+        Bool,
+    ),
     Field("disableAnimations", "Disable animations", "Also stops the cursor from blinking.", Bool),
 ];
 

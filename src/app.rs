@@ -33,8 +33,8 @@ use overlays::Dialog;
 use saving::{LastSave, Start};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::keyboard::{Key, KeyCode, NamedKey};
 
@@ -117,6 +117,9 @@ pub const RESTORE_ENV: &str = "SASHLIGHT_RESTORE";
 /// How long settings.json has to stay the same before it is read again.
 const SETTLE: Duration = Duration::from_millis(120);
 
+/// The pane that a notification was about, and what lets us take the focus.
+type Clicked = (PaneId, Option<String>);
+
 pub struct App {
     pub settings: Settings,
     pub engine: Engine,
@@ -177,6 +180,10 @@ pub struct App {
     /// The last size that wasn't from being maximized or full screen.
     size: Option<[f32; 2]>,
     pub activator: Option<crate::activate::Activator>,
+    /// Notifications that were clicked since the last frame.
+    clicked: Arc<Mutex<Vec<Clicked>>>,
+    #[cfg(test)]
+    pub told: Vec<(PaneId, String, String)>,
     /// Passed to us by whoever wants us to come to the front.
     token: Option<String>,
     /// The size we asked for, the columns and rows it should hold, and for how many more frames to see to it.
@@ -293,6 +300,9 @@ impl App {
             lost_focus: None,
             size: None,
             activator: None,
+            clicked: Default::default(),
+            #[cfg(test)]
+            told: vec![],
             token: None,
             fit: None,
             tiling: is_tiling(),
@@ -764,6 +774,10 @@ impl App {
         if let Some(a) = &mut self.activator {
             a.listen();
         }
+        let clicked = std::mem::take(&mut *self.clicked.lock().unwrap());
+        for (pane, token) in clicked {
+            self.go_to_pane(ctx, pane, token);
+        }
         self.move_offers_along(ctx);
         for a in std::mem::take(&mut self.pending) {
             self.run(ctx, &a);
@@ -771,13 +785,32 @@ impl App {
 
         let mut close = vec![];
         let mut attention = false;
+        let mut notices = vec![];
         for (ti, t) in self.tabs.iter_mut().enumerate() {
             for p in t.panes.values_mut() {
+                p.session.check_status();
+                if focused && ti == self.active {
+                    p.session.shared.status.lock().unwrap().see();
+                }
                 for e in p.drain_events() {
                     match e {
                         TermEvent::Title(s) => p.app_title = s,
                         TermEvent::Copy(s) => clip::set(ctx, s, None),
-                        TermEvent::Notify(s) => notify(&p.title(), &s),
+                        TermEvent::Notify(s) => notices.push((p.id, p.title(), s)),
+                        TermEvent::Status(r) => {
+                            let there = focused && ti == self.active;
+                            let often = p.told.is_some_and(|(t, s)| t.elapsed() < Duration::from_secs(2) && s >= r.state);
+                            if !there && self.settings.globals.program_status_notifications && !often {
+                                p.told = Some((Instant::now(), r.state));
+                                // GNOME would put a notification of its own in the place of ours
+                                #[cfg(target_os = "linux")]
+                                let ask = !crate::appearance::on_desktop("GNOME");
+                                #[cfg(target_os = "macos")]
+                                let ask = true;
+                                attention |= r.state == crate::status::State::Blocked && ask;
+                                notices.push((p.id, p.title(), r.describe()));
+                            }
+                        }
                         TermEvent::Bell => {
                             let quiet = p.bell.is_some_and(|b| b.elapsed() < Duration::from_millis(100));
                             p.bell = Some(Instant::now());
@@ -813,6 +846,9 @@ impl App {
                 }
             }
         }
+        for (pane, title, body) in notices {
+            self.notify(ctx, pane, &title, &body);
+        }
         if attention {
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
@@ -827,6 +863,28 @@ impl App {
         }
         self.tell_title(ctx);
         self.save_layout(ctx, false, false);
+    }
+
+    /// Tell the user something about a pane, which a click then leads to.
+    fn notify(&mut self, ctx: &egui::Context, pane: PaneId, title: &str, body: &str) {
+        #[cfg(test)]
+        self.told.push((pane, title.into(), body.into()));
+        if !cfg!(test) {
+            let (clicked, ctx) = (self.clicked.clone(), ctx.clone());
+            crate::notices::show(title, body, move |token| {
+                clicked.lock().unwrap().push((pane, token));
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    pub fn go_to_pane(&mut self, ctx: &egui::Context, pane: PaneId, token: Option<String>) {
+        // It may have been closed or moved to another window
+        let Some(i) = self.tabs.iter().position(|t| t.panes.contains_key(&pane)) else { return };
+        self.switch_to(i);
+        self.focus_pane(pane);
+        self.token = token.or(self.token.take());
+        self.come_forward(ctx);
     }
 
     /// Use settings that were read again, unless they are the same or make no sense.
@@ -1319,7 +1377,7 @@ pub fn select_all_text(ctx: &egui::Context, id: egui::Id, len: usize) {
     st.store(ctx, id);
 }
 
-fn run_detached(cmd: &str, args: &[&str]) -> bool {
+pub fn run_detached(cmd: &str, args: &[&str]) -> bool {
     use std::process::{Command, Stdio};
     match Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         Ok(mut c) => {
@@ -1343,16 +1401,6 @@ fn ring(sound: Option<&Value>) {
         .unwrap_or_else(|| if MAC { "/System/Library/Sounds/Tink.aiff" } else { "/usr/share/sounds/freedesktop/stereo/bell.oga" }.into());
     if std::path::Path::new(&file).exists() {
         let _ = MAC && run_detached("afplay", &[&file]) || run_detached("pw-play", &[&file]) || run_detached("paplay", &[&file]);
-    }
-}
-
-fn notify(title: &str, body: &str) {
-    if cfg!(test) {
-    } else if MAC {
-        let script = "on run a\ndisplay notification (item 2 of a) with title (item 1 of a)\nend run";
-        run_detached("osascript", &["-e", script, title, body]);
-    } else {
-        run_detached("notify-send", &["--app-name=Sashlight", "--icon=sashlight", "--", title, body]);
     }
 }
 
