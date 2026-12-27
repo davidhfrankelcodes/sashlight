@@ -182,6 +182,9 @@ pub struct App {
     /// The size we asked for, the columns and rows it should hold, and for how many more frames to see to it.
     pub fit: Option<(egui::Vec2, usize, usize, u8)>,
     tiling: bool,
+    /// The desktop was just asked to move or resize the window.
+    pub(crate) grabbed: bool,
+    _signals: Option<crate::sys::Listening>,
     /// Identifies this window among the saved ones.
     window_id: String,
     saved: LastSave,
@@ -293,8 +296,11 @@ impl App {
             token: None,
             fit: None,
             tiling: is_tiling(),
+            grabbed: false,
+            _signals: (!cfg!(test)).then(|| crate::sys::quit_on_signals(ctx)),
             saved: LastSave {
-                checked: Instant::now(),
+                // The first time soon, in case the session ends
+                checked: Instant::now().checked_sub(saving::SAVE_LAYOUT - Duration::from_secs(2)).unwrap_or_else(Instant::now),
                 layout: String::new(),
                 text_at: Instant::now(),
                 output: vec![],
@@ -413,6 +419,15 @@ impl App {
             rows: ((self.area.height() - t - b) * ppp / m.h).max(1.0) as usize,
         };
         Pane::new(id, profile, &self.settings, size, cwd, saved, ctx)
+    }
+
+    /// The monitor that a restored window was on may be gone, or have another size now.
+    pub fn stay_on(&mut self, monitors: &[Rect]) {
+        if let Some((r, _)) = &mut self.reopen
+            && let Some(p) = r.position
+        {
+            r.position = Some(reachable(p, r.size.unwrap_or(self.area.size()), monitors));
+        }
     }
 
     /// Give a new window the exact size for its columns and rows, now that the font is known.
@@ -680,6 +695,12 @@ impl App {
 
     /// Everything that must happen even while the window is hidden.
     pub fn tick(&mut self, ctx: &egui::Context) {
+        if crate::sys::told_to_quit() && !self.quitting {
+            self.quitting = true;
+            // The rest may take longer than we have
+            self.save_layout(ctx, true, true);
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         // Not when drawing, which hidden windows don't
         if ctx.input(|i| i.viewport().close_requested()) {
             let many = self.tabs.iter().filter(|t| t.root.is_some()).count() > 1;
@@ -1174,7 +1195,21 @@ impl App {
         ctx.set_cursor_icon(icon);
         if ctx.input(|i| i.pointer.primary_pressed()) {
             ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+            self.grabbed = true;
         }
+    }
+
+    /// Once the desktop moves or resizes the window, it may keep the release of the button to itself. egui would
+    /// think that the button is still held, and ignore the next press.
+    pub(crate) fn release_grabbed(&mut self, raw: &mut egui::RawInput) {
+        if !std::mem::take(&mut self.grabbed) {
+            return;
+        }
+        // Far from everything, so that it isn't a click
+        let pos = pos2(-1e4, -1e4);
+        let release =
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() };
+        raw.events.splice(0..0, [egui::Event::PointerMoved(pos), release, egui::Event::PointerGone]);
     }
 
     fn style(&mut self, ctx: &egui::Context, theme: &Theme) {
@@ -1223,6 +1258,9 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+        self.release_grabbed(raw);
+    }
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.tick(ctx);
     }
@@ -1235,6 +1273,17 @@ impl eframe::App for App {
     fn persist_egui_memory(&self) -> bool {
         false
     }
+}
+
+/// Where a window goes that was at `p`, so that its top can be seen and dragged.
+fn reachable(p: Pos2, size: egui::Vec2, monitors: &[Rect]) -> Pos2 {
+    let top = Rect::from_min_size(p, vec2(size.x, TAB_BAR));
+    let seen = |m: &&Rect| m.intersect(top).width() >= 100.0_f32.min(size.x) && m.y_range().contains(p.y) && p.y + TAB_BAR <= m.max.y;
+    if monitors.is_empty() || monitors.iter().any(|m| seen(&m)) {
+        return p;
+    }
+    let near = monitors.iter().min_by(|a, b| a.distance_sq_to_pos(p).total_cmp(&b.distance_sq_to_pos(p))).unwrap();
+    p.min(near.max - size).max(near.min)
 }
 
 pub fn select_all_text(ctx: &egui::Context, id: egui::Id, len: usize) {
@@ -1318,4 +1367,27 @@ fn install_fonts(ctx: &egui::Context, e: &Engine) {
     }
     ctx.set_fonts(f);
     e.add_fallbacks(ctx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_windows_can_be_reached() {
+        let m = |x, y, w, h| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let (one, two) = (m(0.0, 0.0, 1600.0, 1000.0), m(1600.0, 200.0, 1280.0, 800.0));
+        let at = |x, y, on: &[Rect]| reachable(pos2(x, y), vec2(900.0, 500.0), on);
+        assert_eq!(at(1900.0, 300.0, &[one, two]), pos2(1900.0, 300.0));
+        // The second monitor is gone
+        assert_eq!(at(1900.0, 300.0, &[one]), pos2(700.0, 300.0));
+        assert_eq!(at(-880.0, -5000.0, &[one, two]), pos2(0.0, 0.0));
+        // Partly outside is fine, as long as it can be dragged back
+        assert_eq!(at(1450.0, 900.0, &[one]), pos2(1450.0, 900.0));
+        assert_eq!(at(1550.0, 100.0, &[one]), pos2(700.0, 100.0));
+        assert_eq!(at(100.0, 990.0, &[one]), pos2(100.0, 500.0));
+        // Larger than the monitor
+        assert_eq!(reachable(pos2(3000.0, 0.0), vec2(2000.0, 1200.0), &[one]), pos2(0.0, 0.0));
+        assert_eq!(at(9.0, 9.0, &[]), pos2(9.0, 9.0));
+    }
 }

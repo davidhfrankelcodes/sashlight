@@ -298,7 +298,8 @@ fn copy_falls_through_without_a_selection() {
     // The shell is back, so ctrl+c interrupted sleep
     u.until("a new prompt", |a| a.pane().is_some_and(|p| p.session.text().trim_end().ends_with("\n$")));
     u.type_line("echo ba''ck");
-    u.see("back");
+    // With the prompt after it, which would undo the selection
+    u.until("the output", |a| a.pane().is_some_and(|p| p.session.text().trim_end().ends_with("\nback\n$")));
     u.press("ctrl+shift+a");
     assert!(u.app().pane().unwrap().has_selection());
     u.press("ctrl+c");
@@ -881,6 +882,36 @@ fn clearing_history_drops_a_selection_in_it() {
     u.run("selectAll", json!({}));
     u.run("clearBuffer", json!({ "clear": "scrollback" }));
     assert!(!u.app().pane().unwrap().has_selection());
+}
+
+/// On GNOME, the release of the button never comes when the desktop has moved the window.
+#[test]
+fn the_window_can_be_moved_again_without_a_release() {
+    let mut u = start(json!({}));
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for _ in 0..3 {
+        let from = egui::pos2(600.0, 15.0);
+        u.h.event(egui::Event::PointerMoved(from));
+        u.h.event(button(from, true));
+        u.steps(1);
+        u.h.event(egui::Event::PointerMoved(from + vec2(30.0, 10.0)));
+        u.steps(1);
+        assert!(u.app().grabbed);
+        let mut raw = egui::RawInput::default();
+        u.app().release_grabbed(&mut raw);
+        assert!(!u.app().grabbed);
+        raw.events.into_iter().for_each(|e| u.h.event(e));
+        u.steps(2);
+        assert!(!u.h.ctx.input(|i| i.pointer.any_down()));
+    }
+    // And the first click afterwards counts
+    let tabs = u.app().tabs.len();
+    u.click("New tab");
+    assert_eq!(u.app().tabs.len(), tabs + 1);
+    let mut raw = egui::RawInput::default();
+    u.app().release_grabbed(&mut raw);
+    assert!(raw.events.is_empty());
 }
 
 #[test]

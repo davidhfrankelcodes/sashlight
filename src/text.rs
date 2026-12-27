@@ -84,6 +84,22 @@ fn system_monospace() -> Option<String> {
     (!s.trim().is_empty()).then(|| s.trim().to_string())
 }
 
+fn is_plain_mono(f: &&cosmic_text::fontdb::FaceInfo) -> bool {
+    f.monospaced && f.weight == Weight::NORMAL && f.style == cosmic_text::fontdb::Style::Normal && !is_emoji_font(f)
+}
+
+/// The system's choice, or some monospaced font if there is none: any other font would misplace the text.
+fn usable_monospace(db: &cosmic_text::fontdb::Database, wanted: Option<String>) -> String {
+    let has = |n: &str| db.faces().any(|f| f.families.iter().any(|(name, _)| name.eq_ignore_ascii_case(n)));
+    let known = ["Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono"].map(String::from);
+    wanted
+        .into_iter()
+        .chain(known)
+        .find(|n| has(n))
+        .or_else(|| db.faces().find(is_plain_mono).and_then(|f| f.families.first()).map(|(n, _)| n.clone()))
+        .unwrap_or_else(|| "monospace".into())
+}
+
 fn shape(fs: &mut FontSystem, text: &str, family: Family, size: f32) -> Option<cosmic_text::LayoutGlyph> {
     let mut buf = Buffer::new(fs, Metrics::new(size, size * 1.25));
     buf.set_text(text, &Attrs::new().family(family), Shaping::Advanced, None);
@@ -140,7 +156,7 @@ fn draw_emoji(fs: &mut FontSystem, cluster: &str, size: f32) -> Option<Rasterize
 impl Engine {
     pub fn new() -> Self {
         let mut fs = FontSystem::new();
-        let monospace = system_monospace().unwrap_or_else(|| "Noto Sans Mono".into());
+        let monospace = usable_monospace(fs.db(), system_monospace());
         fs.db_mut().set_monospace_family(&monospace);
         Engine {
             fs,
@@ -883,6 +899,27 @@ mod tests {
         let e = Engine::new();
         assert!(e.families(true).iter().any(|f| f == e.monospace_family()), "{}", e.monospace_family());
         assert!(e.font_data(&[".SF NS", "Helvetica Neue"], 400).is_some());
+    }
+
+    #[test]
+    fn a_missing_default_font_is_replaced_by_a_monospaced_one() {
+        let e = Engine::new();
+        let mono = e.families(true);
+        assert!(!mono.is_empty());
+        for wanted in [None, Some("No Such Font".to_string())] {
+            // Some fonts, such as Noto Sans Mono, don't say that they are monospaced
+            let got = usable_monospace(e.fs.db(), wanted);
+            assert!(mono.contains(&got) || got.contains("Mono"), "{got}");
+        }
+        // With nothing but a font that isn't on the list
+        let mut db = cosmic_text::fontdb::Database::new();
+        assert_eq!(usable_monospace(&db, None), "monospace");
+        let one = e.fs.db().faces().find(is_plain_mono).unwrap().families[0].0.clone();
+        for f in e.fs.db().faces().filter(|f| f.families[0].0 == one || !f.monospaced && !f.families[0].0.contains("Mono")) {
+            db.push_face_info(f.clone());
+        }
+        assert!(mono.contains(&usable_monospace(&db, None)));
+        assert_eq!(usable_monospace(e.fs.db(), Some(mono[0].clone())), mono[0]);
     }
 
     #[test]

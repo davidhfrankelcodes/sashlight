@@ -11,7 +11,7 @@ pub(super) enum Start {
 type Starts = std::vec::IntoIter<Start>;
 
 /// How often to check for a changed layout, and to save text that has changed.
-const SAVE_LAYOUT: Duration = Duration::from_secs(10);
+pub(super) const SAVE_LAYOUT: Duration = Duration::from_secs(10);
 
 const SAVE_TEXT: Duration = Duration::from_secs(60);
 

@@ -137,6 +137,7 @@ impl App {
         let drag = ui.interact(bar, ui.scope_id().with("titlebar"), Sense::click_and_drag());
         if drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            self.grabbed = true;
         }
         if drag.double_clicked() {
             let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false));

@@ -2,8 +2,10 @@
 
 use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::tty::{self, Pty};
-use std::io::Result;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::io::{Read, Result};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
+use std::sync::{Mutex, Once};
 
 pub fn hostname() -> String {
     let mut b = [0u8; 256];
@@ -158,3 +160,57 @@ mod os {
 }
 
 pub use os::*;
+static QUIT: AtomicBool = AtomicBool::new(false);
+static SIGNALLED: AtomicI32 = AtomicI32::new(-1);
+static WINDOWS: Mutex<Vec<eframe::egui::Context>> = Mutex::new(vec![]);
+
+/// Whether the system wants us to end, as when someone logs out.
+pub fn told_to_quit() -> bool {
+    QUIT.load(Relaxed)
+}
+
+/// Ends with the window: on macOS, others may stay open.
+pub struct Listening(eframe::egui::Context);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        WINDOWS.lock().unwrap().retain(|c| *c != self.0);
+    }
+}
+
+/// Have this window look at `told_to_quit` when the time comes, rather than being killed at once.
+pub fn quit_on_signals(ctx: &eframe::egui::Context) -> Listening {
+    static ONCE: Once = Once::new();
+    WINDOWS.lock().unwrap().push(ctx.clone());
+    ONCE.call_once(|| {
+        let Ok((mut rx, tx)) = std::io::pipe() else { return };
+        SIGNALLED.store(tx.into_raw_fd(), Relaxed);
+        extern "C" fn note(_: libc::c_int) {
+            // Safe: one of the few things that a signal handler may do
+            unsafe { libc::write(SIGNALLED.load(Relaxed), b"q".as_ptr().cast(), 1) };
+        }
+        std::thread::spawn(move || {
+            if rx.read_exact(&mut [0]).is_ok() {
+                QUIT.store(true, Relaxed);
+                WINDOWS.lock().unwrap().iter().for_each(|c| c.request_repaint());
+            }
+        });
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // Safe: the structures are plain data, and zeroes mean no flags and an empty mask
+            unsafe {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(s, std::ptr::null(), &mut old);
+                // `nohup` asks for some to be ignored
+                if old.sa_sigaction == libc::SIG_IGN {
+                    continue;
+                }
+                let mut new: libc::sigaction = std::mem::zeroed();
+                new.sa_sigaction = note as extern "C" fn(libc::c_int) as usize;
+                // The second one ends us even if we hang
+                new.sa_flags = libc::SA_RESTART | libc::SA_RESETHAND;
+                libc::sigaction(s, &new, std::ptr::null_mut());
+            }
+        }
+    });
+    Listening(ctx.clone())
+}
