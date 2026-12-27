@@ -82,8 +82,10 @@ fn resolve_media(dir: &Path, p: &mut Map<String, Value>) {
     if let Some(i) = p.get_mut("icon").filter(|i| i.as_str().is_some_and(crate::icon::is_file)) {
         media(dir, i);
     }
-    if let Some(b) = p.get_mut("backgroundImage").filter(|b| *b != "" && *b != "desktopWallpaper") {
-        media(dir, b);
+    for k in ["backgroundImage", "experimental.pixelShaderPath", "experimental.pixelShaderImagePath"] {
+        if let Some(b) = p.get_mut(k).filter(|b| *b != "" && *b != "desktopWallpaper") {
+            media(dir, b);
+        }
     }
     if let Some(b) = p.get_mut("bellSound") {
         media(dir, b);
@@ -358,13 +360,14 @@ mod tests {
         let (x, d) = read(&[(
             "App/a.json",
             r#"{ "profiles": [
-                { "name": "a", "icon": "a.png", "backgroundImage": "https://example.com/x/b.png?v=1", "unfocusedAppearance": { "backgroundImage": "ms-appx://App/c.png" } },
+                { "name": "a", "icon": "a.png", "experimental.pixelShaderPath": "a.hlsl", "backgroundImage": "https://example.com/x/b.png?v=1", "unfocusedAppearance": { "backgroundImage": "ms-appx://App/c.png" } },
                 { "name": "b", "icon": "🐚", "backgroundImage": "/usr/share/b.png", "bellSound": ["d.oga"] },
                 { "name": "c", "icon": "~/c.png", "backgroundImage": "desktopWallpaper" } ] }"#,
         )]);
         let at = |f: &str| json!(d.path().join("App").join(f).to_string_lossy());
         let p: Vec<&Value> = x.0[0].profiles.iter().map(|p| &p.1).collect();
         assert_eq!((&p[0]["icon"], &p[0]["backgroundImage"]), (&at("a.png"), &at("b.png")));
+        assert_eq!(p[0]["experimental.pixelShaderPath"], at("a.hlsl"));
         assert_eq!(p[0]["unfocusedAppearance"]["backgroundImage"], at("c.png"));
         assert_eq!((&p[1]["icon"], &p[1]["backgroundImage"]), (&json!("🐚"), &json!("/usr/share/b.png")));
         assert_eq!(p[1]["bellSound"][0], at("d.oga"));

@@ -1091,11 +1091,19 @@ impl App {
             match e {
                 PaneEvent::Focus => self.focus_pane(id),
                 PaneEvent::Paste(t) => self.paste(t),
+                PaneEvent::Problem(p) => match &mut self.dialog {
+                    Some(Dialog::Warnings(w)) if w.contains(&p) => {}
+                    Some(Dialog::Warnings(w)) => w.push(p),
+                    // Whatever it asks comes first
+                    Some(_) => self.toast(p),
+                    None => self.dialog = Some(Dialog::Warnings(vec![p])),
+                },
                 PaneEvent::Zoom(d) => {
                     self.run(&ctx, &Action::new("adjustFontSize", json!({ "delta": d })));
                 }
             }
         }
+        crate::shader::tidy(ui.painter());
         self.context_menu(&ctx);
     }
 

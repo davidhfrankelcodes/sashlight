@@ -269,6 +269,13 @@ const P_APPEARANCE: &[Field] = &[
     Field("padding", "Padding", "One number, \"horizontal, vertical\", or \"left, top, right, bottom\".", Text("")),
     Field("scrollbarState", "Scrollbar", "", Enum(&[("visible", "Visible"), ("always", "Always expanded"), ("hidden", "Hidden")])),
     Field("experimental.retroTerminalEffect", "Retro terminal effects", "Scan lines.", Bool),
+    Field(
+        "experimental.pixelShaderPath",
+        "Pixel shader",
+        "Path of a shader to use instead: HLSL as for Windows Terminal, or GLSL as for Shadertoy.",
+        Text("None"),
+    ),
+    Field("experimental.pixelShaderImagePath", "Pixel shader image", "Path of an image for the shader to use.", Text("None")),
 ];
 const P_ADVANCED: &[Field] = &[
     Field("suppressApplicationTitle", "Ignore title changes from programs", "", Bool),

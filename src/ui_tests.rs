@@ -1967,3 +1967,29 @@ fn extensions_can_be_looked_at_and_turned_off() {
 fn x_guid(s: &Settings) -> Value {
     s.profiles[2].guid.clone().into()
 }
+
+#[test]
+fn a_broken_shader_is_reported_and_can_be_fixed() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("a.hlsl");
+    std::fs::write(&file, "float4 main() : SV_TARGET {\n    return nope; }").unwrap();
+    let mut u = start(json!({ "profiles": { "defaults": { "experimental.pixelShaderPath": file } } }));
+    u.steps(3);
+    assert!(u.h.query_by_label_contains("line 2: nope isn't known here").is_some());
+    // The pane works all the same, and it's said only once
+    u.egui_key(egui::Key::Enter);
+    u.steps(3);
+    assert!(u.h.query_by_label_contains("nope").is_none());
+    u.type_line("echo fi''ne");
+    u.see("fine");
+    // Off and on reads the file again
+    assert!(u.app().pane().unwrap().effects);
+    u.run("toggleShaderEffects", json!({}));
+    u.run("toggleShaderEffects", json!({}));
+    assert!(u.h.query_by_label_contains("nope").is_some());
+    u.egui_key(egui::Key::Enter);
+    std::fs::write(&file, "float4 main() : SV_TARGET { return 1; }").unwrap();
+    u.run("toggleShaderEffects", json!({}));
+    u.run("toggleShaderEffects", json!({}));
+    assert!(u.h.query_by_label_contains("nope").is_none());
+}

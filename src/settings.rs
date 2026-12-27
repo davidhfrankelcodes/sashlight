@@ -216,6 +216,11 @@ pub struct Profile {
     pub right_click_context_menu: bool,
     #[serde(rename = "experimental.retroTerminalEffect")]
     pub retro_terminal_effect: bool,
+    /// Used instead of the retro effect.
+    #[serde(rename = "experimental.pixelShaderPath")]
+    pub pixel_shader_path: String,
+    #[serde(rename = "experimental.pixelShaderImagePath")]
+    pub pixel_shader_image_path: String,
     pub unfocused_appearance: Option<Value>,
     /// The merged JSON this was resolved from.
     #[serde(skip)]
@@ -229,6 +234,10 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Whether it has effects before anyone toggles them.
+    pub fn has_effects(&self) -> bool {
+        self.retro_terminal_effect || !self.pixel_shader_path.is_empty()
+    }
     /// Padding as left, top, right, bottom.
     pub fn padding_ltrb(&self) -> [f32; 4] {
         let v: Vec<f32> = match &self.padding {
