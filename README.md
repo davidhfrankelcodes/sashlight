@@ -236,8 +236,8 @@ Programs can tell a terminal what they are doing with the
 [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501), and
 Claude Code 2.1.295 or later does so by itself. Its tab then shows whether it is working, needs you, is
 done or has failed, and pointing at the tab says more. While you are in another tab or window, you also
-get a notification when it needs you or has finished. On Linux, clicking it leads to that tab. Set
-`programStatusNotifications` to `false` to go without.
+get a notification when it needs you or has finished, and clicking it leads to that tab. macOS asks once
+whether Sashlight may show them. Set `programStatusNotifications` to `false` to go without.
 
 Shift+Enter starts a new line there without any setup. When the clipboard holds a picture, the keys for
 pasting let the agent fetch it. That can't work over SSH, where it would look at the clipboard of the

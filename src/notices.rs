@@ -26,10 +26,176 @@ pub fn show(title: &str, body: &str, clicked: impl FnOnce(Option<String>) + Send
     });
 }
 
+/// Started outside of an app, macOS has no notifications for us, and a script has to do without the clicks.
 #[cfg(target_os = "macos")]
-pub fn show(title: &str, body: &str, _clicked: impl FnOnce(Option<String>) + Send + 'static) {
-    let script = "on run a\ndisplay notification (item 2 of a) with title (item 1 of a)\nend run";
-    crate::app::run_detached("osascript", &["-e", script, title, body]);
+pub fn show(title: &str, body: &str, clicked: impl FnOnce(Option<String>) + Send + 'static) {
+    if !mac::show(title, body, Box::new(move || clicked(None))) {
+        let script = "on run a\ndisplay notification (item 2 of a) with title (item 1 of a)\nend run";
+        crate::app::run_detached("osascript", &["-e", script, title, body]);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use mac::listen;
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use block2::{Block, RcBlock};
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool, NSObject};
+    use objc2::{AnyThread, class, define_class, msg_send};
+    use objc2_foundation::NSString;
+    use std::cell::OnceCell;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    #[link(name = "UserNotifications", kind = "framework")]
+    unsafe extern "C" {}
+
+    type Clicked = Box<dyn FnOnce() + Send>;
+
+    /// What to do on a click, by number. Many are never clicked.
+    static WAITING: Mutex<BTreeMap<u64, Clicked>> = Mutex::new(BTreeMap::new());
+    const MOST: usize = 200;
+
+    const ALERT: usize = 1 << 2;
+    /// In the list of notifications, and as a banner.
+    const LIST_AND_BANNER: usize = 1 << 3 | 1 << 4;
+
+    thread_local! {
+        /// The center doesn't keep it alive.
+        static LISTENER: OnceCell<Retained<Listener>> = const { OnceCell::new() };
+    }
+
+    define_class!(
+        // Safe: NSObject asks nothing of its subclasses, and this has no Drop
+        #[unsafe(super(NSObject))]
+        #[name = "SashlightNotifications"]
+        struct Listener;
+
+        impl Listener {
+            /// Without this, none are shown while one of our windows is in front.
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(&self, _: &AnyObject, _: &AnyObject, done: &Block<dyn Fn(usize)>) {
+                done.call((LIST_AND_BANNER,));
+            }
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn received(&self, _: &AnyObject, response: &AnyObject, done: &Block<dyn Fn()>) {
+                // Safe: these are what the methods return
+                let id: Retained<NSString> = unsafe {
+                    let notification: Retained<AnyObject> = msg_send![response, notification];
+                    let request: Retained<AnyObject> = msg_send![&*notification, request];
+                    msg_send![&*request, identifier]
+                };
+                clicked(&id.to_string());
+                done.call(());
+            }
+        }
+    );
+
+    /// Notifications stay when we quit, so those of another time must not be taken for ours.
+    pub(super) fn name(n: u64) -> String {
+        format!("{} {n}", std::process::id())
+    }
+
+    pub(super) fn clicked(id: &str) {
+        let n = id.split_once(' ').filter(|(p, _)| *p == std::process::id().to_string()).and_then(|(_, n)| n.parse().ok());
+        // Not while it is locked: it may show another
+        let f = n.and_then(|n: u64| WAITING.lock().unwrap().remove(&n));
+        if let Some(f) = f {
+            f();
+        }
+    }
+
+    pub(super) fn wait(f: Clicked) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, Relaxed);
+        let mut w = WAITING.lock().unwrap();
+        w.insert(n, f);
+        while w.len() > MOST {
+            w.pop_first();
+        }
+        n
+    }
+
+    /// `None` outside of an app, where asking for it would end us.
+    fn center() -> Option<Retained<AnyObject>> {
+        // Safe: that is what these return
+        unsafe {
+            let app: Retained<AnyObject> = msg_send![class!(NSBundle), mainBundle];
+            let id: Option<Retained<NSString>> = msg_send![&*app, bundleIdentifier];
+            id?;
+            Some(msg_send![class!(UNUserNotificationCenter), currentNotificationCenter])
+        }
+    }
+
+    /// Hear of clicks. To be called on the main thread before the app has started, or the click that
+    /// started it is lost.
+    pub fn listen() {
+        let Some(center) = center() else { return };
+        // Safe: it has the methods for this, and lives as long as the thread
+        unsafe {
+            let l: Retained<Listener> = msg_send![Listener::alloc(), init];
+            let _: () = msg_send![&*center, setDelegate: &*l];
+            // They stay when we quit, but the tabs they lead to are gone
+            let _: () = msg_send![&*center, removeAllDeliveredNotifications];
+            LISTENER.with(|k| k.set(l).ok());
+        }
+    }
+
+    /// False if there is no way to.
+    pub fn show(title: &str, body: &str, f: Clicked) -> bool {
+        if center().is_none() {
+            return false;
+        }
+        let (title, body, id) = (title.to_string(), body.to_string(), name(wait(f)));
+        // The first time the user is asked. After that the answer comes at once, on some other thread
+        let answered = RcBlock::new(move |yes: Bool, _: *mut AnyObject| {
+            let Some(center) = center().filter(|_| yes.as_bool()) else { return };
+            let (title, body, id) = (NSString::from_str(&title), NSString::from_str(&body), NSString::from_str(&id));
+            // Safe: these take strings, and no trigger means now
+            unsafe {
+                let content: Retained<AnyObject> = msg_send![class!(UNMutableNotificationContent), new];
+                let _: () = msg_send![&*content, setTitle: &*title];
+                let _: () = msg_send![&*content, setBody: &*body];
+                let none: *const AnyObject = std::ptr::null();
+                let request: Retained<AnyObject> =
+                    msg_send![class!(UNNotificationRequest), requestWithIdentifier: &*id, content: &*content, trigger: none];
+                let done: *const Block<dyn Fn(*mut AnyObject)> = std::ptr::null();
+                let _: () = msg_send![&*center, addNotificationRequest: &*request, withCompletionHandler: done];
+            }
+        });
+        // Safe: the block is copied, and holds nothing that is bound to a thread
+        if let Some(center) = center() {
+            let _: () = unsafe { msg_send![&*center, requestAuthorizationWithOptions: ALERT, completionHandler: &*answered] };
+        }
+        true
+    }
+
+    #[test]
+    fn clicks_find_their_way() {
+        use std::sync::Arc;
+        let seen = Arc::new(Mutex::new(vec![]));
+        let show = |what: u64| {
+            let seen = seen.clone();
+            wait(Box::new(move || seen.lock().unwrap().push(what)))
+        };
+        let (a, b) = (show(1), show(2));
+        clicked(&name(b));
+        clicked(&name(b));
+        // From before we were started
+        clicked(&format!("1 {a}"));
+        clicked("something else");
+        assert_eq!(*seen.lock().unwrap(), [2]);
+        for _ in 0..MOST {
+            show(3);
+        }
+        clicked(&name(a));
+        assert_eq!(*seen.lock().unwrap(), [2], "too old");
+        // Not in an app here, so nothing is shown and nobody is asked
+        assert!(!super::mac::show("a", "b", Box::new(|| {})));
+    }
 }
 
 /// Returns once it was clicked, with the token, or is gone. GNOME removes it when we leave the bus.

@@ -808,6 +808,7 @@ pub fn run(
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     let icon = Arc::new(icon());
     tray::listen_to_dock();
+    crate::notices::listen();
     let supply = (0..SUPPLY).map(|_| Window::new(&event_loop, &icon)).collect();
     open(Request { cli, name, tab: adopted.map(|a| a.0), restore, ..Default::default() });
     event_loop.run_app(&mut Host { supply, windows: vec![] })?;

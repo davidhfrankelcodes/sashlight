@@ -2768,6 +2768,7 @@ version = "0.5.2"
 dependencies = [
  "alacritty_terminal",
  "arboard",
+ "block2 0.6.2",
  "cosmic-text",
  "eframe",
  "egui_kittest",
