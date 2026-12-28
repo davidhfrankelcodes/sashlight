@@ -38,6 +38,7 @@ zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] 
 tokio = { version = "1", default-features = false, features = ["rt", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSArray", "NSDictionary", "NSGeometry", "NSString", "NSUserDefaults", "NSValue"] }
 
