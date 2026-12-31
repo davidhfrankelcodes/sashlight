@@ -4,7 +4,7 @@ use crate::actions::Action;
 use serde_json::{Map, Value, json};
 
 pub const HELP: &str = "\
-Sashlight, a terminal for Linux in the style of Windows Terminal
+Sashlight, a terminal in the style of Windows Terminal
 
 Usage: sashlight [options] [command [command options]] [; command ...]
 Separate commands with a ';' argument. In a shell, quote it: sashlight nt \\; sp -V

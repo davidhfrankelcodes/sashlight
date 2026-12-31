@@ -106,7 +106,9 @@ impl App {
                 ui.add_space(12.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let n = !no.is_empty() && ui.button(no).clicked();
-                    let y = ui.add(egui::Button::new(egui::RichText::new(yes).color(Color32::WHITE)).fill(Color32::from_rgb(0x00, 0x5F, 0xB8))).clicked();
+                    let y = ui
+                        .add(egui::Button::new(egui::RichText::new(yes).color(Color32::WHITE)).fill(Color32::from_rgb(0x00, 0x5F, 0xB8)))
+                        .clicked();
                     (y, n)
                 })
                 .inner
@@ -131,7 +133,8 @@ impl App {
                 }
                 Dialog::CloseWindow => {
                     ui.heading("Do you want to close all tabs?");
-                    let running: Vec<String> = self.tabs.iter().flat_map(|t| t.panes.values()).filter_map(|p| p.session.foreground()).collect();
+                    let running: Vec<String> =
+                        self.tabs.iter().flat_map(|t| t.panes.values()).filter_map(|p| p.session.foreground()).collect();
                     if !running.is_empty() {
                         ui.add_space(6.0);
                         ui.label(format!("Still running: {}", running.join(", ")));
@@ -148,7 +151,7 @@ impl App {
                     ui.heading("Sashlight");
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                     ui.add_space(6.0);
-                    ui.label("A terminal for Linux in the style of Windows Terminal. It is an independent project, not affiliated with Microsoft.");
+                    ui.label("A terminal in the style of Windows Terminal. It is an independent project, not affiliated with Microsoft.");
                     ui.add_space(6.0);
                     let path = self.settings.path.display().to_string();
                     ui.weak(format!("Settings: {path}"));
@@ -176,7 +179,8 @@ impl App {
                     ui.heading("Save snippet");
                     ui.add_space(6.0);
                     let label = ui.label("Name");
-                    let e = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY).hint_text("Optional")).labelled_by(label.id);
+                    let e =
+                        ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY).hint_text("Optional")).labelled_by(label.id);
                     let done = enter && e.lost_focus();
                     if ui.memory(|m| m.focused().is_none()) && !enter {
                         e.request_focus();
