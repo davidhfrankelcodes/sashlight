@@ -59,6 +59,9 @@ enum Icon {
     Cross,
     Minimize,
     Maximize,
+    Gear,
+    Bolt,
+    Info,
 }
 
 fn icon_button(ui: &Ui, p: &egui::Painter, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, icon: Icon, fg: Color32) -> egui::Response {
@@ -66,6 +69,11 @@ fn icon_button(ui: &Ui, p: &egui::Painter, r: Rect, id: impl std::hash::Hash + s
     if resp.hovered() {
         p.rect_filled(r, 4.0, fg.gamma_multiply(0.14));
     }
+    paint_icon(p, r, icon, fg);
+    resp
+}
+
+fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, fg: Color32) {
     let (c, s) = (r.center(), Stroke::new(1.2, fg));
     match icon {
         Icon::Plus => {
@@ -85,8 +93,26 @@ fn icon_button(ui: &Ui, p: &egui::Painter, r: Rect, id: impl std::hash::Hash + s
         Icon::Maximize => {
             p.rect_stroke(Rect::from_center_size(c, vec2(10.0, 10.0)), 1.0, s, egui::StrokeKind::Inside);
         }
+        Icon::Gear => {
+            // Eight teeth around a ring with a hole
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                let d = vec2(a.cos(), a.sin());
+                p.line_segment([c + d * 4.5, c + d * 7.0], Stroke::new(2.2, fg));
+            }
+            p.circle_stroke(c, 4.6, Stroke::new(1.4, fg));
+            p.circle_stroke(c, 1.9, s);
+        }
+        Icon::Bolt => {
+            let pts = [(1.5, -7.0), (-4.0, 1.0), (0.0, 1.0), (-1.5, 7.0), (4.0, -1.0), (0.0, -1.0), (1.5, -7.0)];
+            p.line(pts.iter().map(|(x, y)| c + vec2(*x, *y)).collect(), s);
+        }
+        Icon::Info => {
+            p.circle_stroke(c, 7.0, s);
+            p.circle_filled(c + vec2(0.0, -3.5), 0.9, fg);
+            p.line_segment([c + vec2(0.0, -1.0), c + vec2(0.0, 4.0)], Stroke::new(1.4, fg));
+        }
     }
-    resp
 }
 
 fn ring_progress(p: &egui::Painter, r: Rect, (state, pct): (u8, u8), fg: Color32) {
@@ -509,12 +535,20 @@ impl App {
                 .max_height(ctx.content_rect().height() - 180.0)
                 .show(ui, |ui| menu_entries(ui, &entries, settings, engine, &default, &mut chosen));
             ui.separator();
-            for (label, a) in [
-                ("Settings", Action::new("openSettings", json!({ "target": "settingsUI" }))),
-                ("Command palette", Action::simple("commandPalette")),
-                ("About", Action::simple("openAbout")),
+            for (label, icon, a) in [
+                ("Settings", Icon::Gear, Action::new("openSettings", json!({ "target": "settingsUI" }))),
+                ("Command palette", Icon::Bolt, Action::simple("commandPalette")),
+                ("About", Icon::Info, Action::simple("openAbout")),
             ] {
-                if ui.add(egui::Button::new(label).shortcut_text(settings.actions.chord_text(&a))).clicked() {
+                // Room on the left for the icon, as the profiles have
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let mut text = egui::text::LayoutJob::default();
+                text.append(label, ICON_STEP, egui::TextFormat::simple(font, Color32::PLACEHOLDER));
+                let r = ui.add(egui::Button::new(text).shortcut_text(settings.actions.chord_text(&a)));
+                let ir =
+                    Rect::from_center_size(pos2(r.rect.min.x + ui.spacing().button_padding.x + 8.0, r.rect.center().y), vec2(16.0, 16.0));
+                paint_icon(ui.painter(), ir, icon, ui.visuals().text_color());
+                if r.clicked() {
                     chosen = Some(a);
                 }
             }
