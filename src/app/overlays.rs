@@ -148,7 +148,7 @@ impl App {
                     ui.heading("Sashlight");
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                     ui.add_space(6.0);
-                    ui.label("A terminal for Linux in the style of Windows Terminal. It is an independent project, not affiliated with Microsoft.");
+                    ui.label("A terminal in the style of Windows Terminal. It is an independent project, not affiliated with Microsoft.");
                     ui.add_space(6.0);
                     let path = self.settings.path.display().to_string();
                     ui.weak(format!("Settings: {path}"));
