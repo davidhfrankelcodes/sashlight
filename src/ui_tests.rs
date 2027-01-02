@@ -846,6 +846,54 @@ fn closing_asks_first_as_the_settings_say() {
 }
 
 #[test]
+fn dropped_files_are_typed_where_they_land() {
+    use crate::drop::What;
+    let files = |f: &[&str]| What::Files(f.iter().map(|f| f.to_string()).collect());
+    let mut u = start(json!({ "defaultProfile": "{2}", "profiles": { "defaults": { "dragDropDelimiter": ", " } } }));
+    u.run("splitPane", json!({ "split": "right" }));
+    let (right, left) = {
+        let t = u.app().tab().unwrap();
+        (t.focus, *t.panes.keys().find(|p| **p != t.focus).unwrap())
+    };
+    let at = u.app().tab().unwrap().panes[&left].rect.center();
+    u.app().dropped(files(&["/tmp/a", "/tmp/b c"]), Some(at));
+    u.see("/tmp/a, '/tmp/b c'");
+    assert_eq!(u.app().tab().unwrap().focus, left);
+    // Not on any pane: the focused one
+    u.app().dropped(What::Uris("file:///tmp/%64\r\n".into()), Some(egui::pos2(300.0, 5.0)));
+    u.see("'/tmp/b c'/tmp/d");
+    // A hidden pane gets nothing
+    u.run("togglePaneZoom", json!({}));
+    let at = u.app().tab().unwrap().panes[&right].rect.center();
+    u.app().dropped(What::Text("text".into()), Some(at));
+    u.see("/tmp/dtext");
+    // Several lines ask first, and nothing lands below a question
+    u.app().dropped(What::Text("one\ntwo".into()), None);
+    u.app().dropped(files(&["/tmp/lost"]), None);
+    u.steps(2);
+    u.click("Paste anyway");
+    u.see("two");
+    assert!(!u.text().contains("lost"));
+    // As winit tells it
+    u.h.input_mut().dropped_files.push(Arc::new(File("/tmp/x y".into())));
+    u.see("'/tmp/x y'");
+    u.run("openSettings", json!({ "target": "settingsUI" }));
+    u.app().dropped(files(&["/tmp/nowhere"]), None);
+}
+
+#[derive(Debug)]
+struct File(std::path::PathBuf);
+
+impl egui::DroppedFile for File {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Err("not needed".into())
+    }
+}
+
+#[test]
 fn enter_on_cancel_cancels() {
     let mut u = start(json!({ "defaultProfile": "{2}" }));
     let ctx = u.h.ctx.clone();

@@ -5,6 +5,7 @@ import os
 import shutil
 import socket
 import struct
+import subprocess
 import sys
 import time
 import traceback
@@ -193,6 +194,37 @@ def clipboard():
     check("copying for another program", got == "SELECTED", got)
 
 
+def dropping():
+    a = fresh(initialCols=80, initialRows=20)
+    desktop.place(a, 20, 60)
+    a = steady()
+    # Typed in the left pane, and then the right one has the focus
+    desktop.type("printf '%s|' ")
+    desktop.key("alt", "shift", "=")
+    time.sleep(1)
+    with open(f"{OUT}/source.log", "w") as f:
+        source = subprocess.Popen(["python3", "-u", "/tests/source.py"], stdin=subprocess.DEVNULL, stdout=f, stderr=f)
+    try:
+        theirs = lambda: next((w for w in desktop.windows() if w["pid"] == source.pid and w["w"]), None)
+        desktop.place(until(theirs), 1100, 500)
+        time.sleep(1)
+        b = theirs()
+        x, y = b["x"] + b["w"] / 2, b["y"] + b["h"] / 2
+        desktop.drag(x, y, a["x"] + a["w"] * 0.25, a["y"] + a["h"] * 0.6, hold=500)
+        time.sleep(1)
+        picture("dropped")
+        desktop.activate(mine()[0])
+        until(lambda: mine()[0]["focus"])
+        desktop.type(" > /tmp/dropped\n")
+        got = until(lambda: sh("cat /tmp/dropped"), 5)
+        check("files dropped on a pane are typed there", got == "/tmp/first file|/tmp/second|", got, rect(a), rect(b))
+        said = until(lambda: sh(f"cat {OUT}/source.log"), 5)
+        check("and the other program knows that they were copied", "drag ended" in said and "DELETE" not in said, said)
+    finally:
+        source.kill()
+        source.wait()
+
+
 def tabs():
     a = fresh(initialCols=60, initialRows=14)
     start("sashlight -w new", "sashlight")
@@ -271,7 +303,7 @@ def main():
         traceback.print_exc(file=sys.stdout)
         return True
     print(f"started after {time.monotonic() - began:.0f} s")
-    for part in (opening, moving, sizes, minimizing, clipboard, tabs, notifications, quake, restoring, closing):
+    for part in (opening, moving, sizes, minimizing, clipboard, dropping, tabs, notifications, quake, restoring, closing):
         try:
             part()
         except Exception:

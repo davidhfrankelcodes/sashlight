@@ -182,6 +182,8 @@ pub struct App {
     /// The last size that wasn't from being maximized or full screen.
     size: Option<[f32; 2]>,
     pub activator: Option<crate::activate::Activator>,
+    #[cfg(target_os = "linux")]
+    pub drops: Option<crate::drop::Target>,
     /// Notifications that were clicked since the last frame.
     clicked: Arc<Mutex<Vec<Clicked>>>,
     #[cfg(test)]
@@ -302,6 +304,8 @@ impl App {
             lost_focus: None,
             size: None,
             activator: None,
+            #[cfg(target_os = "linux")]
+            drops: None,
             clicked: Default::default(),
             #[cfg(test)]
             told: vec![],
@@ -652,6 +656,23 @@ impl App {
         self.dialog = Some(Dialog::Paste { text, why });
     }
 
+    /// Type what was dropped into the pane it was dropped on, or else the focused one.
+    pub fn dropped(&mut self, what: crate::drop::What, at: Option<Pos2>) {
+        let Some(t) = self.tabs.get(self.active).filter(|t| t.root.is_some()) else { return };
+        if self.palette.is_some() || self.dialog.is_some() {
+            return;
+        }
+        // The others keep the place they had before one of them was zoomed
+        let mut panes = t.panes.values().filter(|p| !t.zoomed || p.id == t.focus);
+        let under = at.and_then(|at| panes.find(|p| p.rect.contains(at))).map(|p| p.id);
+        if let Some(id) = under {
+            self.focus_pane(id);
+        }
+        let Some(p) = self.pane() else { return };
+        let text = what.typed(&p.profile.drag_drop_delimiter);
+        self.paste(text);
+    }
+
     fn paste_now(&mut self, text: &str) {
         let s = self.settings.clone();
         self.each_target(|p| p.paste(text, &s));
@@ -774,6 +795,14 @@ impl App {
         }
         if let Some(a) = &mut self.activator {
             a.listen();
+        }
+        #[cfg(target_os = "linux")]
+        for (what, at) in self.drops.as_ref().map_or(vec![], |d| d.take()) {
+            self.dropped(what, Some(at / ctx.zoom_factor()));
+        }
+        if let Some((what, at)) = crate::drop::from_winit(ctx) {
+            self.dropped(what, at);
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         let clicked = std::mem::take(&mut *self.clicked.lock().unwrap());
         for (pane, token) in clicked {
