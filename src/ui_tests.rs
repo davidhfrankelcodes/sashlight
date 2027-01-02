@@ -943,7 +943,10 @@ fn only_vertical_scrolling_zooms() {
 fn ctrl_and_the_wheel_scroll_when_they_dont_zoom() {
     let mut u = start(json!({ "experimental.scrollToZoom": false, "experimental.scrollToChangeOpacity": false }));
     u.type_line("seq 200");
-    u.see("200");
+    u.until("the output", |a| {
+        use alacritty_terminal::grid::Dimensions;
+        a.pane().unwrap().session.term.lock().history_size() > 100
+    });
     let at = u.app().pane().unwrap().rect.center();
     u.h.event(egui::Event::PointerMoved(at));
     let offset = |u: &mut Ui| u.app().pane().unwrap().session.term.lock().grid().display_offset();
