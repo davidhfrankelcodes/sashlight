@@ -400,14 +400,4 @@ impl App {
             egui::WindowLevel::Normal
         }));
     }
-
-    pub(super) fn request_close(&mut self, ctx: &egui::Context) {
-        let terminals = self.tabs.iter().filter(|t| t.root.is_some()).count();
-        if self.settings.globals.confirm_close_all_tabs && terminals > 1 {
-            self.dialog = Some(Dialog::CloseWindow);
-        } else {
-            self.quitting = true;
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
-    }
 }

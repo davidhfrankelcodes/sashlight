@@ -441,7 +441,7 @@ impl App {
                     match k {
                         0 => self.minimize(&ctx),
                         1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
-                        _ => self.request_close(&ctx),
+                        _ => self.close(&ctx, Closing::Window),
                     }
                 }
             }
@@ -464,7 +464,7 @@ impl App {
             self.run(&ctx, &a);
         }
         if let Some(i) = close {
-            self.close_tab(i);
+            self.close(&ctx, Closing::Tab(self.tabs[i].id));
         }
     }
 

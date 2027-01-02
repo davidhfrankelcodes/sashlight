@@ -780,6 +780,72 @@ fn closing_a_tab_returns_to_the_last_used_one() {
 }
 
 #[test]
+fn closing_asks_first_as_the_settings_say() {
+    const TAB: &str = "Do you want to close this tab?";
+    const TABS: &str = "Do you want to close these tabs?";
+    const PANE: &str = "Do you want to close this pane?";
+    const PANES: &str = "Do you want to close these panes?";
+    const ALL: &str = "Do you want to close all tabs?";
+    let asked = |u: &mut Ui| {
+        u.steps(2);
+        let q = [TAB, TABS, PANE, PANES, ALL].into_iter().find(|q| u.h.query_by_label(q).is_some());
+        if q.is_some() {
+            u.click("Cancel");
+            u.steps(2);
+        }
+        q
+    };
+    let mut u = start(json!({ "defaultProfile": "{2}" }));
+    // The first tab has two panes, the others one
+    u.run("splitPane", json!({}));
+    u.run("newTab", json!({}));
+    u.run("newTab", json!({}));
+    u.run("switchToTab", json!({ "index": 0 }));
+    for (action, args, want) in [
+        ("closeTab", json!({}), Some(TAB)),
+        ("closeOtherPanes", json!({}), Some(PANES)),
+        ("closeOtherTabs", json!({}), Some(TABS)),
+        ("closeTabsAfter", json!({}), Some(TABS)),
+        ("closeTabsAfter", json!({ "index": 2 }), None),
+        ("closeWindow", json!({}), Some(ALL)),
+        ("quit", json!({}), Some(ALL)),
+    ] {
+        u.run(action, args);
+        assert_eq!(asked(&mut u), want, "{action}");
+        assert_eq!((u.app().tabs.len(), u.panes()), (3, 2), "{action}");
+    }
+    u.run("closePane", json!({}));
+    assert_eq!((asked(&mut u), u.panes()), (None, 1));
+    u.run("closeTab", json!({}));
+    assert_eq!((asked(&mut u), u.app().tabs.len()), (None, 2));
+
+    let mut u = start(json!({ "defaultProfile": "{2}", "warning.confirmOnClose": "always" }));
+    u.run("closePane", json!({}));
+    assert_eq!(asked(&mut u), Some(TAB));
+    u.run("closeWindow", json!({}));
+    assert_eq!(asked(&mut u), Some(ALL));
+    u.run("splitPane", json!({}));
+    u.run("closePane", json!({}));
+    assert_eq!(asked(&mut u), Some(PANE));
+    u.run("newTab", json!({}));
+    // One tab is gone by the time of the answer, and the other still closes
+    u.run("newTab", json!({}));
+    u.run("closeOtherTabs", json!({ "index": 0 }));
+    u.app().close_tab(1);
+    u.steps(2);
+    u.click("Don't ask me again");
+    u.steps(2);
+    u.shot("close-question");
+    u.click("Close tabs");
+    u.steps(3);
+    assert_eq!(u.app().tabs.len(), 1);
+    let text = std::fs::read_to_string(u.dir.path().join("settings.json")).unwrap();
+    assert!(text.contains("\"warning.confirmOnClose\": \"never\""), "{text}");
+    u.run("closePane", json!({}));
+    assert_eq!((asked(&mut u), u.panes()), (None, 1));
+}
+
+#[test]
 fn enter_on_cancel_cancels() {
     let mut u = start(json!({ "defaultProfile": "{2}" }));
     let ctx = u.h.ctx.clone();
@@ -871,6 +937,33 @@ fn only_vertical_scrolling_zooms() {
     // A small movement on a touchpad arrives in many pieces
     let z = wheel(0.0, 2.0, 45);
     assert!(z > 1.0 && z < 1.5, "{z}");
+}
+
+#[test]
+fn ctrl_and_the_wheel_scroll_when_they_dont_zoom() {
+    let mut u = start(json!({ "experimental.scrollToZoom": false, "experimental.scrollToChangeOpacity": false }));
+    u.type_line("seq 200");
+    u.see("200");
+    let at = u.app().pane().unwrap().rect.center();
+    u.h.event(egui::Event::PointerMoved(at));
+    let offset = |u: &mut Ui| u.app().pane().unwrap().session.term.lock().grid().display_offset();
+    for modifiers in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
+        let before = offset(&mut u);
+        u.h.event_modifiers(
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, 5.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers,
+            },
+            modifiers,
+        );
+        u.steps(2);
+        assert!(offset(&mut u) > before, "{modifiers:?}");
+        let p = u.app().pane().unwrap();
+        assert!(p.zoom == 1.0 && p.opacity.is_none());
+    }
 }
 
 #[test]
@@ -1734,7 +1827,7 @@ fn a_hidden_window_asks_before_closing_many_tabs() {
 
 #[test]
 fn tabs_and_panes_stay_consistent() {
-    let mut u = start(json!({ "defaultProfile": "{2}", "newTabPosition": "afterCurrentTab" }));
+    let mut u = start(json!({ "defaultProfile": "{2}", "newTabPosition": "afterCurrentTab", "warning.confirmOnClose": "never" }));
     let ctx = u.h.ctx.clone();
     let mut seed: u64 = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
     let mut rnd = move |n: usize| {
@@ -1848,7 +1941,7 @@ fn random_input_never_panics() {
         ("toggleBroadcastInput", "{}"),
     ];
     let mut u = start(
-        json!({ "defaultProfile": "{2}", "copyFormatting": "html", "profiles": { "defaults": { "historySize": 60, "showMarksOnScrollbar": true } } }),
+        json!({ "defaultProfile": "{2}", "copyFormatting": "html", "warning.confirmOnClose": "never", "profiles": { "defaults": { "historySize": 60, "showMarksOnScrollbar": true } } }),
     );
     let ctx = u.h.ctx.clone();
     let t = Instant::now();

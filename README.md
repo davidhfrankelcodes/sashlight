@@ -37,6 +37,7 @@ Tested on Ubuntu 26.04 and Fedora 45.
 shell found in `/etc/shells`. It uses Windows Terminal's names and structure, so
 schemes, actions and most profile settings can be pasted across. Comments are fine,
 and the settings tab keeps them when it saves. Changes apply when the file is saved.
+Names that settings had in earlier versions still work, and saving from the settings tab updates them.
 
 - `ctrl+,` opens the settings tab
 - `ctrl+shift+,` opens `settings.json`

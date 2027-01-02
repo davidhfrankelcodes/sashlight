@@ -870,7 +870,9 @@ impl Pane {
                         egui::MouseWheelUnit::Point => delta.y / cell.1,
                         egui::MouseWheelUnit::Page => delta.y * self.session.size.rows as f32,
                     };
-                    if modifiers.ctrl && !reporting {
+                    let g = &s.globals;
+                    let on = if modifiers.shift { g.scroll_to_change_opacity } else { g.scroll_to_zoom };
+                    if modifiers.ctrl && on && !reporting {
                         // Touchpads send many small movements where a wheel sends one notch
                         self.notches += lines / 3.0;
                         let n = self.notches.trunc();
@@ -878,10 +880,10 @@ impl Pane {
                         if n == 0.0 {
                             continue;
                         }
-                        if modifiers.shift && s.globals.scroll_to_change_opacity {
+                        if modifiers.shift {
                             let o = self.opacity() * 100.0 + n * 5.0;
                             self.opacity = Some(o.clamp(0.0, 100.0));
-                        } else if s.globals.scroll_to_zoom {
+                        } else {
                             out.push(PaneEvent::Zoom(n));
                         }
                         continue;

@@ -4,7 +4,7 @@
 use crate::actions::{self, Action, ActionMap, Body, Chord};
 use crate::extensions::Extensions;
 use alacritty_terminal::vte::ansi::Rgb;
-use jsonc_parser::cst::{CstArray, CstInputValue, CstObject, CstRootNode};
+use jsonc_parser::cst::{CstArray, CstInputValue, CstObject, CstObjectProp, CstRootNode, ObjectPropName};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
@@ -71,6 +71,7 @@ enum_default!(TabPosition { AfterLast = "afterLastTab", AfterCurrent = "afterCur
 enum_default!(OptionAsAlt { Auto = "auto", Left = "left", Right = "right", Both = "both", None = "none" });
 enum_default!(TabSwitcher { InOrder = "inOrder", Mru = "mru", Disabled = "disabled" });
 enum_default!(TabWidth { Equal = "equal", TitleLength = "titleLength", Compact = "compact" });
+enum_default!(ConfirmOnClose { Automatic = "automatic", Always = "always", Never = "never" });
 enum_default!(WindowButtons { Automatic = "automatic", Always = "always", Never = "never" });
 enum_default!(CursorShape { Bar = "bar", Vintage = "vintage", Underscore = "underscore", DoubleUnderscore = "doubleUnderscore", FilledBox = "filledBox", EmptyBox = "emptyBox" });
 enum_default!(ScrollbarState { Visible = "visible", Hidden = "hidden", Always = "always" });
@@ -97,18 +98,19 @@ pub struct Globals {
     pub trim_block_selection: bool,
     pub trim_paste: bool,
     pub word_delimiters: String,
-    #[serde(alias = "useTabSwitcher")]
     pub tab_switcher_mode: TabSwitcher,
     pub focus_follow_mouse: bool,
     /// On macOS, which Option keys are Alt. The others type characters.
     pub mac_option_as_alt: OptionAsAlt,
+    #[serde(rename = "experimental.scrollToZoom")]
     pub scroll_to_zoom: bool,
+    #[serde(rename = "experimental.scrollToChangeOpacity")]
     pub scroll_to_change_opacity: bool,
     #[serde(rename = "experimental.detectURLs")]
     pub detect_urls: bool,
     pub search_web_default_query_url: String,
-    #[serde(rename = "warning.confirmCloseAllTabs")]
-    pub confirm_close_all_tabs: bool,
+    #[serde(rename = "warning.confirmOnClose")]
+    pub confirm_on_close: ConfirmOnClose,
     #[serde(rename = "warning.largePaste")]
     pub large_paste_warning: bool,
     #[serde(rename = "warning.multiLinePaste")]
@@ -216,7 +218,6 @@ pub struct Profile {
     pub bell_style: Value,
     pub show_marks_on_scrollbar: bool,
     pub auto_mark_prompts: bool,
-    #[serde(rename = "experimental.rightClickContextMenu")]
     pub right_click_context_menu: bool,
     #[serde(rename = "experimental.retroTerminalEffect")]
     pub retro_terminal_effect: bool,
@@ -372,6 +373,102 @@ pub fn parse_jsonc(text: &str) -> Result<Value, String> {
         // Nothing but comments
         Ok(Value::Null) => Ok(json!({})),
         r => r.map_err(|e| e.to_string()),
+    }
+}
+
+/// Names that settings used to have, here or in Windows Terminal. Where several became one, the first of them wins.
+const OLD_GLOBALS: &[(&str, &str)] = &[
+    ("useTabSwitcher", "tabSwitcherMode"),
+    ("scrollToZoom", "experimental.scrollToZoom"),
+    ("scrollToChangeOpacity", "experimental.scrollToChangeOpacity"),
+    ("largePasteWarning", "warning.largePaste"),
+    ("multiLinePasteWarning", "warning.multiLinePaste"),
+    ("warning.confirmCloseAllTabs", "warning.confirmOnClose"),
+    ("confirmCloseAllTabs", "warning.confirmOnClose"),
+];
+const OLD_PROFILE: &[(&str, &str)] = &[
+    ("experimental.rightClickContextMenu", "rightClickContextMenu"),
+    ("experimental.autoMarkPrompts", "autoMarkPrompts"),
+    ("experimental.showMarksOnScrollbar", "showMarksOnScrollbar"),
+];
+
+/// Some settings were on or off before they had more choices.
+fn new_value(new: &str, v: Value) -> Value {
+    match (new, v.as_bool()) {
+        ("warning.confirmOnClose", Some(on)) => if on { "automatic" } else { "never" }.into(),
+        ("tabSwitcherMode", Some(on)) => if on { "mru" } else { "disabled" }.into(),
+        _ => v,
+    }
+}
+
+fn rename(o: &mut Map<String, Value>, names: &[(&str, &str)]) {
+    for (old, new) in names {
+        let Some(v) = o.shift_remove(*old) else { continue };
+        if o.get(*new).is_none_or(Value::is_null) {
+            o.insert((*new).into(), new_value(new, v));
+        }
+    }
+}
+
+pub fn rename_in_profile(p: &mut Map<String, Value>) {
+    rename(p, OLD_PROFILE);
+}
+
+/// Give everything in the user's settings the name it has today.
+fn rename_all(user: &mut Value) {
+    let Some(o) = user.as_object_mut() else { return };
+    rename(o, OLD_GLOBALS);
+    let list = match o.get_mut("profiles") {
+        Some(Value::Object(p)) => {
+            if let Some(Value::Object(d)) = p.get_mut("defaults") {
+                rename_in_profile(d);
+            }
+            p.get_mut("list")
+        }
+        p => p,
+    };
+    for p in list.and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Value::Object(p) = p {
+            rename_in_profile(p);
+        }
+    }
+}
+
+/// The same as `rename`, in the text of the file, where comments stay with what they are about.
+fn rename_cst(o: &CstObject, names: &[(&str, &str)]) {
+    for (old, new) in names {
+        let Some(p) = o.get(old) else { continue };
+        let value = |p: &CstObjectProp| p.value().and_then(|v| parse_jsonc(&v.to_string()).ok()).unwrap_or(Value::Null);
+        match o.get(new) {
+            Some(n) if !value(&n).is_null() => {
+                p.remove();
+                continue;
+            }
+            Some(n) => n.remove(),
+            None => {}
+        }
+        let was = value(&p);
+        let now = new_value(new, was.clone());
+        if was != now {
+            p.set_value(to_cst(&now));
+        }
+        match p.name() {
+            Some(ObjectPropName::String(s)) => s.set_raw_value(format!("\"{new}\"")),
+            Some(ObjectPropName::Word(w)) => w.set_raw_value(format!("\"{new}\"")),
+            None => {}
+        }
+    }
+}
+
+fn rename_all_cst(root: &CstObject) {
+    rename_cst(root, OLD_GLOBALS);
+    let profiles = root.object_value("profiles");
+    if let Some(d) = profiles.as_ref().and_then(|p| p.object_value("defaults")) {
+        rename_cst(&d, OLD_PROFILE);
+    }
+    let list = profiles.and_then(|p| p.array_value("list")).or_else(|| root.array_value("profiles"));
+    for p in list.iter().flat_map(|l| l.elements()).filter_map(|e| e.as_object()) {
+        rename_cst(&p, OLD_PROFILE);
     }
 }
 
@@ -647,8 +744,9 @@ impl Settings {
         let mut warnings = vec![];
         let mut broken = true;
         let user = match parse_jsonc(&text) {
-            Ok(v) if v.is_object() => {
+            Ok(mut v) if v.is_object() => {
                 broken = false;
+                rename_all(&mut v);
                 v
             }
             Ok(_) => {
@@ -906,7 +1004,9 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 pub fn patch_text(text: &str, old: &Value, new: &Value) -> Result<String, String> {
     let root = CstRootNode::parse(text, &Default::default()).map_err(|e| format!("settings.json has a syntax error, fix it first: {e}"))?;
     let (Some(o), Some(n)) = (old.as_object(), new.as_object()) else { return Err("settings must be an object".into()) };
-    sync_object(&root.object_value_or_set(), o, n);
+    let top = root.object_value_or_set();
+    rename_all_cst(&top);
+    sync_object(&top, o, n);
     let out = root.to_string();
     if parse_jsonc(&out).as_ref() == Ok(new) {
         return Ok(out);
@@ -1058,6 +1158,68 @@ mod tests {
         let out2 = patch_text(&out, &new, &fewer).unwrap();
         assert_eq!(parse_jsonc(&out2).unwrap(), fewer);
         assert!(out2.contains("// mine"));
+    }
+
+    #[test]
+    fn old_names_still_work() {
+        let s = load(
+            r#"{ "scrollToZoom": false, "scrollToChangeOpacity": false, "confirmCloseAllTabs": true, "warning.confirmCloseAllTabs": false,
+                "useTabSwitcher": true, "tabSwitcherMode": null, "largePasteWarning": false, "multiLinePasteWarning": false,
+                "profiles": { "defaults": { "experimental.rightClickContextMenu": true },
+                    "list": [ { "name": "a" }, { "name": "b", "experimental.rightClickContextMenu": false, "experimental.showMarksOnScrollbar": true } ] } }"#,
+        );
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        let g = &s.globals;
+        assert!(!g.scroll_to_zoom && !g.scroll_to_change_opacity && !g.large_paste_warning);
+        assert_eq!(g.multi_line_paste_warning, json!(false));
+        assert!(g.confirm_on_close == ConfirmOnClose::Never && g.tab_switcher_mode == TabSwitcher::Mru);
+        assert!(s.profiles[0].right_click_context_menu && !s.profiles[1].right_click_context_menu);
+        assert!(s.profiles[1].show_marks_on_scrollbar);
+        // Today's name wins, and a list of profiles may stand alone
+        let s = load(
+            r#"{ "warning.confirmOnClose": "always", "warning.confirmCloseAllTabs": false,
+                "profiles": [ { "name": "a", "experimental.rightClickContextMenu": true } ] }"#,
+        );
+        assert!(s.globals.confirm_on_close == ConfirmOnClose::Always && s.profiles[0].right_click_context_menu);
+    }
+
+    #[test]
+    fn saving_renames_in_place() {
+        let text = r#"{
+    // about scrolling
+    "scrollToZoom": false, // trailing
+    "scrollToChangeOpacity": true,
+    "experimental.scrollToChangeOpacity": false,
+    "warning.confirmCloseAllTabs": false,
+    "profiles": {
+        "defaults": {
+            // about the menu
+            "experimental.rightClickContextMenu": true
+        },
+        "list": [ { "name": "a", "experimental.autoMarkPrompts": false } ]
+    }
+}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, text).unwrap();
+        let mut s = Settings::from_text(path.clone(), text.into());
+        let mut new = s.user.clone();
+        new["profiles"]["defaults"]["rightClickContextMenu"] = json!(false);
+        s.save(new).unwrap();
+        let want = r#"{
+    // about scrolling
+    "experimental.scrollToZoom": false, // trailing
+    "experimental.scrollToChangeOpacity": false,
+    "warning.confirmOnClose": "never",
+    "profiles": {
+        "defaults": {
+            // about the menu
+            "rightClickContextMenu": false
+        },
+        "list": [ { "name": "a", "autoMarkPrompts": false } ]
+    }
+}"#;
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), want);
     }
 
     #[test]
