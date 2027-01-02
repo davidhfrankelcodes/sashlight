@@ -123,8 +123,8 @@ const INTERACTION: &[Field] = &[
     Field("wordDelimiters", "Word delimiters", "Characters that end a word when you double-click.", Text("")),
     Field("experimental.detectURLs", "Detect links", "Underline web addresses under the pointer. Ctrl+click opens them.", Bool),
     Field("focusFollowMouse", "Focus pane on hover", "Focus a pane when the pointer moves over it.", Bool),
-    Field("scrollToZoom", "Change font size with Ctrl+scroll", "", Bool),
-    Field("scrollToChangeOpacity", "Change opacity with Ctrl+Shift+scroll", "", Bool),
+    Field("experimental.scrollToZoom", "Change font size with Ctrl+scroll", "", Bool),
+    Field("experimental.scrollToChangeOpacity", "Change opacity with Ctrl+Shift+scroll", "", Bool),
     Field(
         "tabSwitcherMode",
         "Tab switching order",
@@ -145,7 +145,12 @@ const INTERACTION: &[Field] = &[
         ]),
     ),
     Field("searchWebDefaultQueryUrl", "Web search URL", "%s is replaced with the selected text.", Text("")),
-    Field("warning.confirmCloseAllTabs", "Warn when closing more than one tab", "", Bool),
+    Field(
+        "warning.confirmOnClose",
+        "Ask before closing tabs or windows",
+        "\"Always\" also asks before closing any pane.",
+        Enum(&[("automatic", "Multiple tabs or panes"), ("always", "Always"), ("never", "Never")]),
+    ),
     Field("warning.largePaste", "Warn when pasting more than 5 KiB", "", Bool),
     Field(
         "warning.multiLinePaste",
@@ -330,12 +335,7 @@ const P_ADVANCED: &[Field] = &[
         ]),
     ),
     Field("snapOnInput", "Scroll to input when typing", "", Bool),
-    Field(
-        "experimental.rightClickContextMenu",
-        "Show a menu on right-click",
-        "Otherwise right-click copies the selection, or pastes.",
-        Bool,
-    ),
+    Field("rightClickContextMenu", "Show a menu on right-click", "Otherwise right-click copies the selection, or pastes.", Bool),
     Field("showMarksOnScrollbar", "Show marks on the scrollbar", "One for each prompt, colored by whether the command succeeded.", Bool),
     Field("autoMarkPrompts", "Mark prompts on Enter", "For shells without integration sequences.", Bool),
 ];

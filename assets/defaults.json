@@ -20,11 +20,11 @@
     "tabSwitcherMode": "inOrder",
     "focusFollowMouse": false,
     "macOptionAsAlt": "auto",
-    "scrollToZoom": true,
-    "scrollToChangeOpacity": true,
+    "experimental.scrollToZoom": true,
+    "experimental.scrollToChangeOpacity": true,
     "experimental.detectURLs": true,
     "searchWebDefaultQueryUrl": "https://www.google.com/search?q=%22%s%22",
-    "warning.confirmCloseAllTabs": true,
+    "warning.confirmOnClose": "automatic",
     "warning.largePaste": true,
     "warning.multiLinePaste": "automatic",
 
@@ -66,7 +66,7 @@
             "suppressApplicationTitle": false,
             "showMarksOnScrollbar": false,
             "autoMarkPrompts": true,
-            "experimental.rightClickContextMenu": false,
+            "rightClickContextMenu": false,
             "experimental.retroTerminalEffect": false,
             "experimental.pixelShaderPath": "",
             "experimental.pixelShaderImagePath": ""

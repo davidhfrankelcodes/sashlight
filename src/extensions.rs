@@ -134,6 +134,7 @@ impl Extension {
                 None => format!("profile \"{name}\""),
             };
             let mut bad = vec![];
+            settings::rename_in_profile(&mut p);
             settings::clean_profile(&mut p, &what, &mut bad);
             bad.into_iter().for_each(&mut problem);
             resolve_media(dir, &mut p);

@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) enum Dialog {
     Paste { text: String, why: &'static str },
-    CloseWindow,
+    Close { what: Closing, never: bool },
     About,
     RenameWindow(String),
     SaveSnippet { name: String, input: String, run: bool },
@@ -131,18 +131,22 @@ impl App {
                     }
                     keep &= !n;
                 }
-                Dialog::CloseWindow => {
-                    ui.heading("Do you want to close all tabs?");
-                    let running: Vec<String> =
-                        self.tabs.iter().flat_map(|t| t.panes.values()).filter_map(|p| p.session.foreground()).collect();
+                Dialog::Close { what, never } => {
+                    let (title, yes) = what.question();
+                    ui.heading(title);
+                    let running: Vec<String> = self.panes_in(what).filter_map(|p| p.session.foreground()).collect();
                     if !running.is_empty() {
                         ui.add_space(6.0);
                         ui.label(format!("Still running: {}", running.join(", ")));
                     }
-                    let (y, n) = buttons(ui, "Close all", "Cancel");
+                    ui.add_space(6.0);
+                    ui.checkbox(never, "Don't ask me again");
+                    let (y, n) = buttons(ui, yes, "Cancel");
                     if y || (enter && !n) {
-                        self.quitting = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                        if *never {
+                            self.never_ask(ctx);
+                        }
+                        self.close_now(ctx, what);
                         keep = false;
                     }
                     keep &= !n;

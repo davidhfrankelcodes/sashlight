@@ -1,6 +1,7 @@
 //! The window: its state, what happens every frame, and how it is laid out.
 
 mod actions;
+mod closing;
 mod overlays;
 mod saving;
 mod tab_bar;
@@ -16,8 +17,8 @@ use crate::pane::{Pane, PaneEvent, ViewEnv, open_url};
 use crate::place;
 use crate::session::{GridSize, Saved, TermEvent};
 use crate::settings::{
-    self, CloseButton, CloseOnExit, Color, FirstWindow, LaunchMode, Profile, Settings, TabPosition, TabSwitcher, TabWidth, Theme,
-    WindowButtons, profile_for_args,
+    self, CloseButton, CloseOnExit, Color, ConfirmOnClose, FirstWindow, LaunchMode, Profile, Settings, TabPosition, TabSwitcher, TabWidth,
+    Theme, WindowButtons, profile_for_args,
 };
 use crate::settings_ui::SettingsUi;
 use crate::snippets::{self, Outcome, SnippetsPane};
@@ -26,6 +27,7 @@ use crate::transfer::{self, Package};
 use crate::tree::{Dir, GAP, Node, PaneId};
 use crate::{cli, clip, quake, state};
 use alacritty_terminal::grid::Scroll;
+use closing::Closing;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Key as EKey, Pos2, Rect, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
@@ -713,13 +715,12 @@ impl App {
         }
         // Not when drawing, which hidden windows don't
         if ctx.input(|i| i.viewport().close_requested()) {
-            let many = self.tabs.iter().filter(|t| t.root.is_some()).count() > 1;
-            let ask = !self.quitting && self.settings.globals.confirm_close_all_tabs && many;
+            let ask = !self.quitting && self.asks_before(&Closing::Window);
             // Even when asking first: at logout there may be no time for an answer
             self.save_layout(ctx, true, !ask);
             if ask {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.dialog = Some(Dialog::CloseWindow);
+                self.dialog = Some(Dialog::Close { what: Closing::Window, never: false });
             }
         }
         // A window that was left for another workspace isn't drawn again, and then only `raw` is up to date

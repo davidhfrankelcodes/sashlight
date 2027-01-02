@@ -28,39 +28,36 @@ impl App {
                 let Some(d) = self.tab().filter(|t| t.root.is_some()).map(|t| Self::describe_tab(t)) else { return false };
                 self.open_described(ctx, &d);
             }
-            "closeTab" => self.close_tab(index("index").unwrap_or(self.active)),
+            "closeTab" => {
+                let i = index("index").unwrap_or(self.active);
+                if let Some(id) = self.tabs.get(i).map(|t| t.id) {
+                    self.close(ctx, Closing::Tab(id));
+                }
+            }
             "closeOtherTabs" => {
                 let keep = index("index").unwrap_or(self.active);
                 if keep >= n {
                     return false;
                 }
-                for i in (0..n).rev().filter(|i| *i != keep) {
-                    self.close_tab(i);
-                }
+                let ids = self.tabs.iter().enumerate().filter(|(i, _)| *i != keep).map(|(_, t)| t.id).collect();
+                self.close(ctx, Closing::Tabs(ids));
             }
             "closeTabsAfter" => {
                 let keep = index("index").unwrap_or(self.active);
-                for i in (keep + 1..n).rev() {
-                    self.close_tab(i);
-                }
+                self.close(ctx, Closing::Tabs(self.tabs.iter().skip(keep.saturating_add(1)).map(|t| t.id).collect()));
             }
             "closePane" => {
-                let (t, f) = (self.active, self.tab().map_or(0, |t| t.focus));
-                self.close_pane(t, f);
+                let Some(t) = self.tab() else { return true };
+                let what = if t.panes.len() > 1 { Closing::Pane(t.id, t.focus) } else { Closing::LastPane(t.id) };
+                self.close(ctx, what);
             }
             "closeOtherPanes" => {
-                let i = self.active;
                 let Some(t) = self.tab() else { return false };
-                let ids: Vec<_> = t.panes.keys().copied().filter(|p| *p != t.focus).collect();
-                for id in ids {
-                    self.close_pane(i, id);
-                }
+                let what = Closing::Panes(t.id, t.panes.keys().copied().filter(|p| *p != t.focus).collect());
+                self.close(ctx, what);
             }
-            "closeWindow" => self.request_close(ctx),
-            "quit" => {
-                self.quitting = true;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
+            "closeWindow" => self.close(ctx, Closing::Window),
+            "quit" => self.close(ctx, Closing::Quit),
             "restoreLastClosed" => {
                 let Some(v) = self.closed.pop() else { return false };
                 self.open_described(ctx, &v);
