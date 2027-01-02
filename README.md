@@ -61,6 +61,9 @@ Values are looked up in the profile, then `profiles.defaults`, then the built-in
 `ctrl+v` is left to programs, since vim and shells use it. To paste with it as Windows
 Terminal does, add `{ "keys": "ctrl+v", "id": "Terminal.PasteFromClipboard" }` to `keybindings`.
 
+Drop files, links or text on a pane to type them there. Files arrive by their names, quoted for a shell, with
+`dragDropDelimiter` between them, which is a space unless a profile says otherwise. On X11 and macOS, only files can be dropped.
+
 ## Snippets
 
 Snippets are commands you keep to run again: every `sendInput` action in your settings. Save one by

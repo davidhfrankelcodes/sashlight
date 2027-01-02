@@ -214,6 +214,8 @@ pub struct Profile {
     pub background_image_alignment: String,
     pub history_size: i64,
     pub snap_on_input: bool,
+    /// Between the names of several files dropped together
+    pub drag_drop_delimiter: String,
     pub close_on_exit: CloseOnExit,
     pub bell_style: Value,
     pub show_marks_on_scrollbar: bool,

@@ -335,6 +335,7 @@ const P_ADVANCED: &[Field] = &[
         ]),
     ),
     Field("snapOnInput", "Scroll to input when typing", "", Bool),
+    Field("dragDropDelimiter", "Between dropped files", "What goes between their names when you drop several on a pane.", Text("")),
     Field("rightClickContextMenu", "Show a menu on right-click", "Otherwise right-click copies the selection, or pastes.", Bool),
     Field("showMarksOnScrollbar", "Show marks on the scrollbar", "One for each prompt, colored by whether the command succeeded.", Bool),
     Field("autoMarkPrompts", "Mark prompts on Enter", "For shells without integration sequences.", Bool),

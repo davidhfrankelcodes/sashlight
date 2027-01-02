@@ -48,6 +48,13 @@ impl Desktop {
         Ok(Desktop { conn, root })
     }
 
+    /// Where the pointer is.
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn pointer(&self) -> Option<(i32, i32)> {
+        let p = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        Some((p.root_x.into(), p.root_y.into()))
+    }
+
     fn atom(&self, name: &str) -> Fallible<u32> {
         Ok(self.conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
     }

@@ -60,6 +60,7 @@
             "backgroundImageAlignment": "center",
             "historySize": 9001,
             "snapOnInput": true,
+            "dragDropDelimiter": " ",
             "closeOnExit": "automatic",
             "bellStyle": "audible",
             "startingDirectory": "~",

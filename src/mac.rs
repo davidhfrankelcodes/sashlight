@@ -128,6 +128,17 @@ fn screen_of(w: NSRect) -> Option<Retained<AnyObject>> {
     screens().iter().find(|s| has(unsafe { objc2::msg_send![&**s, frame] }, middle))
 }
 
+/// Where the pointer is, in points from the top left of the first screen.
+#[cfg_attr(test, allow(dead_code))]
+pub fn pointer() -> Option<(f32, f32)> {
+    // Safe: these are the types of those methods
+    unsafe {
+        let p: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation];
+        let first: NSRect = objc2::msg_send![&*screens().iter().next()?, frame];
+        Some((p.x as f32, (first.size.height - p.y) as f32))
+    }
+}
+
 /// Put a window on the screen that is asked for.
 fn change_screen(w: &AnyObject, m: Monitor) {
     use objc2::{class, msg_send};

@@ -11,6 +11,7 @@ mod cli;
 mod clip;
 #[cfg(target_os = "linux")]
 mod display;
+mod drop;
 mod extensions;
 mod hlsl;
 mod icon;
@@ -347,6 +348,10 @@ fn prepare(
         }
         // Safe: eframe drops the app before the window
         app.activator = unsafe { activate::Activator::new(cc) };
+        #[cfg(target_os = "linux")]
+        {
+            app.drops = unsafe { drop::Target::new(cc, cc.egui_ctx.clone()) };
+        }
         if sized && !app.restored {
             app.fit = Some((size, cols, rows, 8));
         }
