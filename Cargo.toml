@@ -29,7 +29,6 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 resvg = { version = "0.51.0", default-features = false, features = ["raster-images"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-xkbcommon-dl = { version = "0.4", features = ["x11"] }
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 x11rb = { version = "0.13", features = ["randr"] }

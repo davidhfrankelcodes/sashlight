@@ -2792,7 +2792,6 @@ dependencies = [
  "wayland-protocols",
  "winit",
  "x11rb",
- "xkbcommon-dl",
  "zbus",
 ]
 

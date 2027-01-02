@@ -9,6 +9,8 @@ mod appearance;
 mod boxdraw;
 mod cli;
 mod clip;
+#[cfg(target_os = "linux")]
+mod display;
 mod extensions;
 mod hlsl;
 mod icon;
@@ -56,6 +58,11 @@ use std::sync::Arc;
 fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
     mac::enter_app();
+    // Safe: nothing else is running yet
+    #[cfg(target_os = "linux")]
+    unsafe {
+        display::settle()
+    };
     let adopted = match transfer::receive_from_parent() {
         Some(Err(e)) => {
             eprintln!("sashlight: could not take over the tab: {e}");
@@ -195,11 +202,10 @@ fn on_x11(is_quake: bool) -> bool {
     cfg!(target_os = "linux") && set("DISPLAY") && (!set("WAYLAND_DISPLAY") && !set("WAYLAND_SOCKET") || is_quake && quake::through_x11())
 }
 
-/// winit panics without this one, which not every X11 desktop comes with.
+/// Without these, winit panics or eframe ends without a word.
 #[cfg(target_os = "linux")]
 fn cannot_open(is_quake: bool) -> Option<String> {
-    (on_x11(is_quake) && xkbcommon_dl::x11::xkbcommon_x11_option().is_none())
-        .then(|| "The library libxkbcommon-x11 is missing. Install libxkbcommon-x11, or libxkbcommon-x11-0 on Debian and Ubuntu.".into())
+    display::missing(on_x11(is_quake))
 }
 #[cfg(not(target_os = "linux"))]
 fn cannot_open(is_quake: bool) -> Option<String> {
@@ -379,9 +385,18 @@ fn run(
         event_loop.with_x11();
     }
     let event_loop = event_loop.build()?;
-    let inner =
-        eframe::create_native("sashlight", options(viewport), Box::new(move |cc| Ok(Box::new(create(cc, app_bridge)?))), &event_loop);
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let did = opened.clone();
+    let make = move |cc: &eframe::CreationContext| {
+        did.set(true);
+        Ok(Box::new(create(cc, app_bridge)?) as Box<dyn eframe::App>)
+    };
+    let inner = eframe::create_native("sashlight", options(viewport), Box::new(make), &event_loop);
     let mut wrapper = input::Wrapper { inner, bridge, mods: Default::default(), alt_types: false };
     event_loop.run_app(&mut wrapper)?;
+    // eframe only logs why
+    if !opened.get() {
+        return Err("OpenGL didn't start. Its driver may be missing: Mesa, on most systems".into());
+    }
     Ok(())
 }

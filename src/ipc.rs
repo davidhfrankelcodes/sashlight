@@ -17,7 +17,8 @@ pub fn dir() -> PathBuf {
     if let Some(d) = std::env::var_os("SASHLIGHT_CONFIG_DIR") {
         return PathBuf::from(d).join("run");
     }
-    match std::env::var_os("XDG_RUNTIME_DIR") {
+    // WSL may name one that doesn't exist
+    match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| cfg!(not(target_os = "linux")) || Path::new(d).is_dir()) {
         Some(d) => PathBuf::from(d).join("sashlight"),
         None => crate::settings::state_dir().join("run"),
     }

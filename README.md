@@ -22,6 +22,15 @@ which Debian and Ubuntu call `libxkbcommon-x11-0`. To build it yourself with a c
 
     ./install.sh      # builds, then installs to ~/.local
 
+### In WSL
+
+It runs in WSL 2 with WSLg, which shows Linux windows on Windows, and is installed like on any other Linux. Small
+distributions come without the graphics libraries, and then `sashlight` says which ones to install. On Fedora:
+
+    sudo dnf install libglvnd-egl mesa-libEGL mesa-dri-drivers libwayland-egl
+
+Tested on Ubuntu 26.04 and Fedora 45.
+
 ## Settings
 
 `~/.config/sashlight/settings.json` is created on first run with a profile for each
